@@ -70,7 +70,7 @@ public class OffersController(
         <body>
             <div class='container'>
                 <div class='header'>
-                    <h1>Walls Shop</h1>
+                    <h1>Mariam Perfumes</h1>
                 </div>
                 <div class='content' style='text-align: right; direction: rtl;'>
                     <div class='title'>{model.ArabicName}</div>
@@ -86,7 +86,7 @@ public class OffersController(
                 </div>
                 <div class='footer'>
                     <p>نتمنى لك تجربة تسوق ممتعة</p>
-                    <p>© {DateTime.Now.Year} Walls Shop. جميع الحقوق محفوظة.</p>
+                    <p>© {DateTime.Now.Year} Mariam Perfumes. جميع الحقوق محفوظة.</p>
                 </div>
             </div>
         </body>

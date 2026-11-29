@@ -22,7 +22,7 @@ public class SmtpEmailService : IEmailService
     public async Task SendEmailAsync(string toEmail, string subject, string htmlMessage)
     {
         var email = new MimeMessage();
-        email.From.Add(new MailboxAddress("WallsShop Furniture", _settings.FromEmail));
+        email.From.Add(new MailboxAddress("Mariam Perfumes", _settings.FromEmail));
         email.To.Add(MailboxAddress.Parse(toEmail));
         email.Subject = subject;
 

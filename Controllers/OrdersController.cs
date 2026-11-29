@@ -101,24 +101,42 @@ public class OrdersController : ControllerBase
         // ---------- طريقة الدفع ----------
         var method = NormalizeMethod(dto.PaymentMethod);
         if (method == null)
+        {
+            _logger.LogWarning("MakeOrder rejected for user {UserId}: invalid payment method '{PaymentMethod}'", userId, dto.PaymentMethod);
             return BadRequest(ar ? "طريقة الدفع غير صحيحة" : "Invalid payment method");
+        }
 
         var online = method != Cod;
         var integrationId = method == Card ? _paymobSettings.CardIntegrationId
                           : method == Wallet ? _paymobSettings.WalletIntegrationId
                           : 0;
         if (online && integrationId <= 0)
+        {
+            _logger.LogWarning(
+                "MakeOrder rejected for user {UserId}: {PaymentMethod} payment is unavailable (IntegrationId={IntegrationId})",
+                userId, method, integrationId);
             return BadRequest(ar ? "طريقة الدفع دي مش متاحة حاليًا" : "This payment method is currently unavailable");
+        }
 
         // ---------- الكارت ----------
         var cartItems = await _cartService.GetCartItems(userId, "ar");
         if (cartItems == null || !cartItems.Any())
+        {
+            _logger.LogWarning("MakeOrder rejected for user {UserId}: cart is empty (PaymentMethod={PaymentMethod})", userId, method);
             return BadRequest(ar ? "عربة التسوق فارغة" : "Cart is empty");
+        }
 
         // الإجمالي بالقروش من سعر الوحدة (نفس الرقم هيتبعت لـ Paymob)
         var totalCents = cartItems.Sum(x => PaymobMoney.ToCents(x.UnitPrice) * x.Quantity);
         if (totalCents <= 0)
+        {
+            _logger.LogWarning("MakeOrder rejected for user {UserId}: invalid total {TotalCents} cents (PaymentMethod={PaymentMethod})", userId, totalCents, method);
             return BadRequest(ar ? "إجمالي الطلب غير صحيح" : "Invalid order total");
+        }
+
+        _logger.LogInformation(
+            "MakeOrder started for user {UserId}: PaymentMethod={PaymentMethod}, IntegrationId={IntegrationId}, ItemsCount={ItemsCount}, TotalCents={TotalCents}",
+            userId, method, integrationId, cartItems.Count, totalCents);
 
         var order = new Order
         {
@@ -152,6 +170,9 @@ public class OrdersController : ControllerBase
         {
             await _context.Orders.AddAsync(order, ct);
             await _context.SaveChangesAsync(ct);
+            _logger.LogInformation(
+                "Order {OrderId} created for user {UserId}: Status={Status}, PaymentMethod={PaymentMethod}, PaymentReference={PaymentReference}, TotalAmount={TotalAmount}",
+                order.Id, userId, order.Status, order.PaymentMethod, order.PaymentReference, order.TotalAmount);
         }
         catch (Exception ex)
         {
@@ -184,7 +205,7 @@ public class OrdersController : ControllerBase
             var billing = new PaymobBilling(
                 first,
                 last,
-                User.FindFirstValue(ClaimTypes.Email) ?? "customer@wallsshop-furniture.com",
+                User.FindFirstValue(ClaimTypes.Email) ?? "customer@mariamperfumes.com",
                 NormalizePhone(dto.PhoneNumber),
                 dto.Address);
 
@@ -206,7 +227,10 @@ public class OrdersController : ControllerBase
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Paymob intention failed for order {OrderId}", order.Id);
+            _logger.LogError(
+                ex,
+                "Paymob intention failed for order {OrderId} (UserId={UserId}, PaymentMethod={PaymentMethod}, IntegrationId={IntegrationId}, PaymentReference={PaymentReference}, TotalCents={TotalCents})",
+                order.Id, userId, method, integrationId, order.PaymentReference, totalCents);
 
             // نقفل الأوردر عشان ميفضلش معلّق، والكارت لسه موجود فالعميل يقدر يجرب تاني
             try

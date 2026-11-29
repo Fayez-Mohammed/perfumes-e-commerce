@@ -67,7 +67,7 @@ public class FormRepository(WallShopContext ctx, IServiceScopeFactory scopeFacto
                 if (!adminEmails.Any()) return;
 
                 // 2. تصميم رسالة الـ HTML
-                string subject = "🔔 رسالة تواصل جديدة - Walls Shop";
+                string subject = "🔔 رسالة تواصل جديدة - Mariam Perfumes";
 
                 string commonStyle = @"
                     body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f6f6f6; margin: 0; padding: 0; }
@@ -95,7 +95,7 @@ public class FormRepository(WallShopContext ctx, IServiceScopeFactory scopeFacto
                 <body>
                     <div class='container'>
                         <div class='header'>
-                            <h1>إشعار إداري - Walls Shop</h1>
+                            <h1>إشعار إداري - Mariam Perfumes</h1>
                         </div>
                         <div class='content'>
                             <div class='title'>يوجد استفسار جديد من عميل</div>
@@ -114,7 +114,7 @@ public class FormRepository(WallShopContext ctx, IServiceScopeFactory scopeFacto
                             </div>
                         </div>
                         <div class='footer'>
-                            <p>هذه الرسالة تم توليدها تلقائياً من نظام Walls Shop.</p>
+                            <p>هذه الرسالة تم توليدها تلقائياً من نظام Mariam Perfumes.</p>
                         </div>
                     </div>
                 </body>

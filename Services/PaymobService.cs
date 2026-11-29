@@ -62,26 +62,52 @@ public class PaymobService : IPaymobService
 {
     private readonly HttpClient _http;
     private readonly PaymobSettings _settings;
+    private readonly ILogger<PaymobService> _logger;
 
-    public PaymobService(HttpClient http, IOptions<PaymobSettings> settings)
+    public PaymobService(HttpClient http, IOptions<PaymobSettings> settings, ILogger<PaymobService> logger)
     {
         _http = http;
         _settings = settings.Value;
+        _logger = logger;
         _http.Timeout = TimeSpan.FromSeconds(30);
     }
 
     public async Task<PaymobIntentionResult> CreateIntentionAsync(PaymobIntentionRequest r, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(_settings.SecretKey) || string.IsNullOrWhiteSpace(_settings.PublicKey))
+        {
+            _logger.LogError(
+                "Paymob configuration missing keys for order {OrderId} (IntegrationId {IntegrationId}). HasSecretKey={HasSecretKey}, HasPublicKey={HasPublicKey}",
+                r.OrderId, r.IntegrationId, !string.IsNullOrWhiteSpace(_settings.SecretKey), !string.IsNullOrWhiteSpace(_settings.PublicKey));
             throw new PaymobException("Paymob keys are not configured (Paymob:SecretKey / Paymob:PublicKey).");
+        }
 
         if (!_settings.PublicApiUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            _logger.LogError(
+                "Paymob:PublicApiUrl is invalid ({PublicApiUrl}) for order {OrderId}",
+                _settings.PublicApiUrl, r.OrderId);
             throw new PaymobException("Paymob:PublicApiUrl must be a public HTTPS url (used for the webhook).");
+        }
 
         // Paymob بتتحقق إن مجموع (سعر الصنف × الكمية) = amount
         var itemsTotal = r.Items.Sum(i => i.UnitAmountCents * i.Quantity);
         if (itemsTotal != r.AmountCents)
+        {
+            _logger.LogError(
+                "Paymob items total mismatch for order {OrderId}: ItemsTotal={ItemsTotal}, AmountCents={AmountCents}",
+                r.OrderId, itemsTotal, r.AmountCents);
             throw new PaymobException($"Items total ({itemsTotal}) does not match amount ({r.AmountCents}).");
+        }
+
+        var keyMode = GetKeyMode(_settings.SecretKey);
+        var endpointUrl = $"{_settings.BaseUrl.TrimEnd('/')}/v1/intention/";
+        var notificationUrl = $"{_settings.PublicApiUrl.TrimEnd('/')}/api/Payments/paymob-webhook";
+        var redirectionUrl = _settings.RedirectionUrlTemplate.Replace("{orderId}", r.OrderId.ToString());
+
+        _logger.LogInformation(
+            "Creating Paymob intention for order {OrderId}: Reference={Reference}, IntegrationId={IntegrationId}, AmountCents={AmountCents}, Currency={Currency}, KeyMode={KeyMode}, ItemsCount={ItemsCount}, Endpoint={Endpoint}",
+            r.OrderId, r.Reference, r.IntegrationId, r.AmountCents, _settings.Currency, keyMode, r.Items.Count, endpointUrl);
 
         var payload = new
         {
@@ -112,11 +138,11 @@ public class PaymobService : IPaymobService
                 shipping_method = "NA"
             },
             special_reference = r.Reference,
-            notification_url = $"{_settings.PublicApiUrl.TrimEnd('/')}/api/Payments/paymob-webhook",
-            redirection_url = _settings.RedirectionUrlTemplate.Replace("{orderId}", r.OrderId.ToString())
+            notification_url = notificationUrl,
+            redirection_url = redirectionUrl
         };
 
-        using var message = new HttpRequestMessage(HttpMethod.Post, $"{_settings.BaseUrl.TrimEnd('/')}/v1/intention/")
+        using var message = new HttpRequestMessage(HttpMethod.Post, endpointUrl)
         {
             Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
         };
@@ -131,11 +157,28 @@ public class PaymobService : IPaymobService
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
+            _logger.LogError(
+                ex,
+                "Failed to reach Paymob at {Endpoint} for order {OrderId} (IntegrationId={IntegrationId}, KeyMode={KeyMode})",
+                endpointUrl, r.OrderId, r.IntegrationId, keyMode);
             throw new PaymobException("Could not reach Paymob.", ex);
         }
 
         if (!response.IsSuccessStatusCode)
+        {
+            _logger.LogError(
+                "Paymob intention rejected for order {OrderId}: StatusCode={StatusCode}, IntegrationId={IntegrationId}, KeyMode={KeyMode}, AmountCents={AmountCents}, Currency={Currency}, ResponseBody={ResponseBody}",
+                r.OrderId, (int)response.StatusCode, r.IntegrationId, keyMode, r.AmountCents, _settings.Currency, body);
+
+            if ((int)response.StatusCode == 404 && body.Contains("Integration ID", StringComparison.OrdinalIgnoreCase))
+            {
+                _logger.LogWarning(
+                    "Paymob 404 hint for order {OrderId}: IntegrationId {IntegrationId} does not exist or does not match KeyMode={KeyMode} in Paymob Dashboard -> Developers -> Payment Integrations.",
+                    r.OrderId, r.IntegrationId, keyMode);
+            }
+
             throw new PaymobException($"Paymob returned {(int)response.StatusCode}: {body}");
+        }
 
         try
         {
@@ -154,13 +197,26 @@ public class PaymobService : IPaymobService
                       $"?publicKey={Uri.EscapeDataString(_settings.PublicKey)}" +
                       $"&clientSecret={Uri.EscapeDataString(clientSecret)}";
 
+            _logger.LogInformation(
+                "Paymob intention created for order {OrderId}: IntegrationId={IntegrationId}, PaymobOrderId={PaymobOrderId}",
+                r.OrderId, r.IntegrationId, intentionOrderId);
+
             return new PaymobIntentionResult(clientSecret, intentionOrderId, url);
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
         {
+            _logger.LogError(
+                ex,
+                "Unexpected Paymob intention response for order {OrderId} (IntegrationId={IntegrationId}): {ResponseBody}",
+                r.OrderId, r.IntegrationId, body);
             throw new PaymobException($"Unexpected Paymob response: {body}", ex);
         }
     }
+
+    private static string GetKeyMode(string secretKey) =>
+        secretKey.Contains("_test_", StringComparison.OrdinalIgnoreCase) ? "Test"
+        : secretKey.Contains("_live_", StringComparison.OrdinalIgnoreCase) ? "Live"
+        : "Unknown";
 
     private static string OrNa(string? v) => string.IsNullOrWhiteSpace(v) ? "NA" : v.Trim();
 

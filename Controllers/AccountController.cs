@@ -85,7 +85,7 @@ var htmlMessage = $@"
 <head>
     <meta charset='UTF-8'>
     <meta name='viewport' content='width=device-width, initial-scale=1.0'>
-    <title>Confirm Your WallsShop Account</title>
+    <title>Confirm Your Mariam Perfumes Account</title>
 </head>
 
 <body style='margin:0; padding:0; background-color:#f5f3ef; font-family:Arial, Helvetica, sans-serif; color:#2c2926;'>
@@ -101,11 +101,11 @@ var htmlMessage = $@"
                     <tr>
                         <td align='center' style='background:#1f1d1a; padding:32px 20px;'>
                             <div style='font-size:30px; font-weight:bold; letter-spacing:3px; color:#ffffff;'>
-                                WALLSSHOP
+                                MARIAM PERFUMES
                             </div>
 
                             <div style='font-size:12px; letter-spacing:4px; color:#c8a878; margin-top:7px;'>
-                                FURNITURE
+                                PERFUMES
                             </div>
                         </td>
                     </tr>
@@ -115,7 +115,7 @@ var htmlMessage = $@"
                         <td style='padding:45px 40px 35px;'>
 
                             <h1 style='margin:0 0 18px; text-align:center; font-size:27px; color:#292621;'>
-                                Welcome to WallsShop
+                                Welcome to Mariam Perfumes
                             </h1>
 
                             <p style='margin:0 0 15px; text-align:center; font-size:16px; line-height:1.7; color:#66615b;'>
@@ -124,7 +124,7 @@ var htmlMessage = $@"
 
                             <p style='margin:0 0 30px; text-align:center; font-size:15px; line-height:1.7; color:#77716a;'>
                                 Please confirm your email address to activate your account
-                                and start exploring our premium furniture collection.
+                                and start exploring our premium perfume collection.
                             </p>
 
                             <!-- Button -->
@@ -152,7 +152,7 @@ var htmlMessage = $@"
                             <div style='height:1px; background:#eeeae4; margin:32px 0;'></div>
 
                             <p style='margin:0; text-align:center; font-size:12px; line-height:1.6; color:#99938b;'>
-                                If you did not create a WallsShop account, you can safely ignore this email.
+                                If you did not create a Mariam Perfumes account, you can safely ignore this email.
                             </p>
 
                         </td>
@@ -163,15 +163,15 @@ var htmlMessage = $@"
                         <td align='center' style='background:#f8f6f2; padding:24px 20px;'>
 
                             <div style='font-size:13px; font-weight:bold; letter-spacing:2px; color:#3b3732;'>
-                                WALLSSHOP FURNITURE
+                                MARIAM PERFUMES
                             </div>
 
                             <p style='margin:8px 0 0; font-size:11px; color:#99938b;'>
-                                Premium furniture • Modern living • Crafted with quality
+                                Premium perfumes • Signature fragrances • Crafted with passion
                             </p>
 
                             <p style='margin:12px 0 0; font-size:11px; color:#aaa49d;'>
-                                © 2026 WallsShop Furniture. All rights reserved.
+                                © 2026 Mariam Perfumes. All rights reserved.
                             </p>
 
                         </td>
@@ -188,7 +188,7 @@ var htmlMessage = $@"
 
         await _emailService.SendEmailAsync(
             user.Email,
-            "Confirm your WallsShop account",
+            "Confirm your Mariam Perfumes account",
             htmlMessage);
 
 

@@ -93,7 +93,7 @@ public class OrderRepository(WallShopContext ctx, IServiceScopeFactory scopeFact
                 if (string.IsNullOrEmpty(userEmail)) return;
 
                 // 2. تجهيز تصميم الإيميل (HTML Template)
-                string subject = $"✅ تم تأكيد طلبك رقم #{orderId} - Walls Shop";
+                string subject = $"✅ تم تأكيد طلبك رقم #{orderId} - Mariam Perfumes";
 
                 string commonStyle = @"
                     body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f4f7f6; margin: 0; padding: 0; }
@@ -124,12 +124,12 @@ public class OrderRepository(WallShopContext ctx, IServiceScopeFactory scopeFact
                 <body>
                     <div class='container'>
                         <div class='header'>
-                            <h1>Walls Shop</h1>
+                            <h1>Mariam Perfumes</h1>
                         </div>
                         <div class='content'>
                             <div class='greeting'>مرحباً {customerName ?? "عميلنا العزيز"}،</div>
                             <div class='message'>
-                                يسعدنا إخبارك بأنه قد تم تأكيد طلبك بنجاح! جاري الآن تجهيز الأثاث الخاص بك لشحنه في أقرب وقت ممكن.
+                                يسعدنا إخبارك بأنه قد تم تأكيد طلبك بنجاح! جاري الآن تجهيز العطور الخاصة بك لشحنها في أقرب وقت ممكن.
                             </div>
                             
                             <div class='order-details'>
@@ -139,7 +139,7 @@ public class OrderRepository(WallShopContext ctx, IServiceScopeFactory scopeFact
                             </div>
 
                             <div class='btn-wrap'>
-    <a href='https://wa.me/201027016323?text=مرحباً، أود الاستفسار عن طلبي رقم %23{orderId} من Walls Shop' 
+    <a href='https://wa.me/201027016323?text=مرحباً، أود الاستفسار عن طلبي رقم %23{orderId} من Mariam Perfumes' 
        class='btn' 
        style='background-color: #25D366; box-shadow: 0 4px 10px rgba(37, 211, 102, 0.3);'>
        💬 تواصل معنا عبر واتساب
@@ -147,7 +147,7 @@ public class OrderRepository(WallShopContext ctx, IServiceScopeFactory scopeFact
 </div>
                         </div>
                         <div class='footer'>
-                            <p>شكراً لتسوقك من Walls Shop للأثاث المودرن.</p>
+                            <p>شكراً لتسوقك من Mariam Perfumes للعطور الفاخرة.</p>
                             <p>© {DateTime.Now.Year} جميع الحقوق محفوظة.</p>
                         </div>
                     </div>

@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens; // Add this
 using Microsoft.OpenApi.Models;
+using Serilog;
 using System.Text;
 using System.Text.Json;
 using WallsShop.Context;
@@ -17,11 +18,22 @@ using WallsShop.Repository.Dashboard;
 using WallsShop.Services;
 //using Swashbuckle.AspNetCore.SwaggerGen;
 
+Log.Logger = new LoggerConfiguration()
+    .WriteTo.Console()
+    .CreateBootstrapLogger();
+
+try
+{
 // Load .env (if present) before the builder reads configuration.
 // Real environment variables take precedence over values in the file.
 LoadDotEnv(Path.Combine(Directory.GetCurrentDirectory(), ".env"));
 
 var builder = WebApplication.CreateBuilder(args);
+
+builder.Host.UseSerilog((context, services, configuration) => configuration
+    .ReadFrom.Configuration(context.Configuration)
+    .ReadFrom.Services(services)
+    .Enrich.FromLogContext());
 
 static void LoadDotEnv(string path)
 {
@@ -216,7 +228,7 @@ builder.Services.AddCors(options =>
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(c =>
 {
-    c.SwaggerDoc("v1", new Microsoft.OpenApi.Models.OpenApiInfo { Title = "WallsShop API", Version = "v1" });
+    c.SwaggerDoc("v1", new Microsoft.OpenApi.Models.OpenApiInfo { Title = "Mariam Perfumes API", Version = "v1" });
 
     var xmlFile = $"{System.Reflection.Assembly.GetExecutingAssembly().GetName().Name}.xml";
     var xmlPath = Path.Combine(AppContext.BaseDirectory, xmlFile);
@@ -256,7 +268,7 @@ var app = builder.Build();
 app.UseSwagger();
 app.UseSwaggerUI(options =>
 {
-    options.SwaggerEndpoint("/swagger/v1/swagger.json", "WallsShop API v1");
+    options.SwaggerEndpoint("/swagger/v1/swagger.json", "Mariam Perfumes API v1");
     options.RoutePrefix = string.Empty;
 }
 );
@@ -284,6 +296,14 @@ app.UseStaticFiles(new StaticFileOptions
     ContentTypeProvider = staticFileContentTypeProvider
 });
 app.UseRouting();
+app.UseSerilogRequestLogging(options =>
+{
+    options.EnrichDiagnosticContext = (diagnosticContext, httpContext) =>
+    {
+        diagnosticContext.Set("RequestHost", httpContext.Request.Host.Value);
+        diagnosticContext.Set("RemoteIp", httpContext.Connection.RemoteIpAddress?.ToString());
+    };
+});
 //app.UseCors("AllowAngular");
 app.UseCors("AllowAll");
 app.UseAuthentication();
@@ -294,3 +314,13 @@ app.UseAuthorization();
 app.MapControllers();
 app.MapHub<ProductViewHub>("/hubs/product-views");
 app.Run();
+}
+catch (Exception ex) when (ex is not HostAbortedException)
+{
+    Log.Fatal(ex, "Application terminated unexpectedly");
+    throw;
+}
+finally
+{
+    Log.CloseAndFlush();
+}
