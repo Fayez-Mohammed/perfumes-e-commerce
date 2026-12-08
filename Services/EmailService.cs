@@ -21,8 +21,9 @@ public class SmtpEmailService : IEmailService
 
     public async Task SendEmailAsync(string toEmail, string subject, string htmlMessage)
     {
+        var fromName = string.IsNullOrWhiteSpace(_settings.FromName) ? "Mariam Perfumes" : _settings.FromName;
         var email = new MimeMessage();
-        email.From.Add(new MailboxAddress("Mariam Perfumes", _settings.FromEmail));
+        email.From.Add(new MailboxAddress(fromName, _settings.FromEmail));
         email.To.Add(MailboxAddress.Parse(toEmail));
         email.Subject = subject;
 
@@ -59,4 +60,5 @@ public class SmtpSettings
     public string User { get; set; } = string.Empty;
     public string Pass { get; set; } = string.Empty; // Use Gmail App Password here
     public string FromEmail { get; set; } = string.Empty;
+    public string FromName { get; set; } = "Mariam Perfumes";
 }

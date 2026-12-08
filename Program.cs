@@ -155,6 +155,7 @@ builder.Services.AddAuthentication(options =>
 
 builder.Services.AddSingleton<CartService>();
 builder.Services.AddHostedService<CartCleanupBackgroundService>();
+builder.Services.AddMemoryCache();
 // 1. Load settings from appsettings.json
 builder.Services.Configure<SmtpSettings>(builder.Configuration.GetSection("SmtpSettings"));
 builder.Services.Configure<PaymobSettings>(builder.Configuration.GetSection("Paymob"));
