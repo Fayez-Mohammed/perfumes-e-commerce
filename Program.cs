@@ -73,24 +73,9 @@ builder.Services
 
 // --- ADD THIS SECTION: JWT Configuration ---
 var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(builder.Configuration["TokenKey"]));
+builder.Services.Configure<AuthCookieSettings>(builder.Configuration.GetSection("AuthCookies"));
+var authCookieSettings = builder.Configuration.GetSection("AuthCookies").Get<AuthCookieSettings>() ?? new AuthCookieSettings();
 
-//builder.Services.AddAuthentication(options =>
-//{
-//    options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
-//    options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
-//})
-//.AddJwtBearer(options =>
-//{
-//    options.TokenValidationParameters = new TokenValidationParameters
-//    {
-//        ValidateIssuerSigningKey = true,
-//        IssuerSigningKey = key,
-//        ValidateIssuer = false,
-//        ValidateAudience = false,
-//        ValidateLifetime = true,
-//        ClockSkew = TimeSpan.Zero
-//    };
-//});
 builder.Services.AddAuthentication(options =>
 {
     options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
@@ -105,7 +90,7 @@ builder.Services.AddAuthentication(options =>
         ValidateIssuer = false,
         ValidateAudience = false,
         ValidateLifetime = true,
-        ClockSkew = TimeSpan.Zero
+        ClockSkew = TimeSpan.FromSeconds(30)
     };
 
     options.Events = new JwtBearerEvents
@@ -113,11 +98,23 @@ builder.Services.AddAuthentication(options =>
         OnMessageReceived = context =>
         {
             var authHeader = context.Request.Headers.Authorization.ToString();
-            if (!string.IsNullOrEmpty(authHeader) && !authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrWhiteSpace(authHeader))
             {
-                // If token was sent directly without 'Bearer ' prefix, accept it seamlessly
-                context.Token = authHeader.Trim();
+                if (!authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+                {
+                    // If token was sent directly without 'Bearer ' prefix, accept it seamlessly
+                    context.Token = authHeader.Trim();
+                }
+                return Task.CompletedTask;
             }
+
+            if (string.IsNullOrEmpty(context.Token) &&
+                context.Request.Cookies.TryGetValue(authCookieSettings.AccessTokenCookieName, out var cookieToken) &&
+                !string.IsNullOrWhiteSpace(cookieToken))
+            {
+                context.Token = cookieToken;
+            }
+
             return Task.CompletedTask;
         },
         OnChallenge = async context =>
@@ -168,6 +165,7 @@ builder.Services.AddTransient<IEmailService, SmtpEmailService>();
 builder.Services.AddScoped<FormRepository>();
 builder.Services.AddScoped<CategoryRepository>();
 builder.Services.AddScoped<ITokenService, TokenService>();
+builder.Services.AddSingleton<IAuthCookieService, AuthCookieService>();
 builder.Services.AddScoped<ReviewRepository>();
 builder.Services.AddScoped<ProductRepository>();
 builder.Services.AddScoped<DashboardCategoryRepository>();
@@ -189,11 +187,31 @@ builder.Services.AddEndpointsApiExplorer();
 
 //builder.Services.AddScoped<CartService>();
 ////////////////////
+var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()?
+    .Where(o => !string.IsNullOrWhiteSpace(o))
+    .Select(o => o.Trim().TrimEnd('/'))
+    .Distinct(StringComparer.OrdinalIgnoreCase)
+    .ToArray();
+
+if (allowedOrigins == null || allowedOrigins.Length == 0)
+{
+    allowedOrigins =
+    [
+        "https://mariam-perfumes-next-latest.vercel.app",
+        "http://localhost:3000",
+        "https://localhost:3000",
+        "http://localhost:4200"
+    ];
+}
+
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("AllowAll", policy =>
     {
-        policy.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader();
+        policy.WithOrigins(allowedOrigins)
+              .AllowAnyMethod()
+              .AllowAnyHeader()
+              .AllowCredentials();
     });
 
 });

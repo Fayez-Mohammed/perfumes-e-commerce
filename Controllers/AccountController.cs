@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Identity.Data;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using System.Security.Claims;
 using System.Text;
 using WallsShop.Context;
@@ -28,6 +29,8 @@ public class AccountController : ControllerBase
     private readonly CartService _cartService;
     private readonly WishlistRepository _wishlistService;
     private readonly ILogger<AccountController> _logger;
+    private readonly IAuthCookieService _authCookieService;
+    private readonly AuthCookieSettings _cookieSettings;
 
 	public AccountController(
         UserManager<User> userManager,
@@ -35,7 +38,9 @@ public class AccountController : ControllerBase
         ITokenService tokenService, WallShopContext context
         , IPasswordHasher<User> passwordHasher, IEmailService emailService
         , CartService cartService, WishlistRepository wishlistService
-        , ILogger<AccountController> logger)
+        , ILogger<AccountController> logger
+        , IAuthCookieService authCookieService
+        , IOptions<AuthCookieSettings> cookieSettings)
     {
         _userManager = userManager;
         _signInManager = signInManager;
@@ -46,6 +51,8 @@ public class AccountController : ControllerBase
         _cartService = cartService;
         _wishlistService = wishlistService;
         _logger = logger;
+        _authCookieService = authCookieService;
+        _cookieSettings = cookieSettings.Value;
     }
     
     /// <summary>
@@ -242,11 +249,11 @@ var htmlMessage = $@"
 
 
     /// <summary>
-    /// Authenticates a user and returns a JWT token, merging any guest cart and wishlist data into the account.
+    /// Authenticates a user, sets HttpOnly access and refresh token cookies, and merges any guest cart and wishlist data into the account.
     /// </summary>
     /// <param name="loginDto">Login credentials, plus optional guest cart and wishlist items to merge.</param>
     /// <param name="LanguageCode">Language code used for localized responses ("en" or "ar").</param>
-    /// <returns>The user's email and generated JWT token under AuthResponseDto.</returns>
+    /// <returns>The authenticated user's email, display name, and roles under AuthResponseDto.</returns>
     [HttpPost("login")]
     [ProducesResponseType(typeof(AuthResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(object), StatusCodes.Status401Unauthorized)]
@@ -276,9 +283,31 @@ var htmlMessage = $@"
             {
                 return Unauthorized(new { response = LanguageCode == "ar" ? "البريد الإلكتروني غير مؤكد. يرجى التحقق من بريدك الإلكتروني قبل تسجيل الدخول." : "Email not confirmed. Please verify your email before logging in." });
             }
-            var token = await _tokenService.CreateToken(user);
+            var accessToken = await _tokenService.CreateToken(user);
+            var rawRefreshToken = _tokenService.GenerateRefreshToken();
+            var refreshTokenHash = _tokenService.HashToken(rawRefreshToken);
 
-            return Ok(new { Email = user.Email, Token = token });
+            var refreshToken = new RefreshToken
+            {
+                UserId = user.Id,
+                TokenHash = refreshTokenHash,
+                CreatedAt = DateTime.UtcNow,
+                ExpiresAt = DateTime.UtcNow.AddDays(_cookieSettings.RefreshTokenExpirationDays)
+            };
+
+            await _context.RefreshTokens.AddAsync(refreshToken);
+            await _context.SaveChangesAsync();
+
+            _authCookieService.SetAuthCookies(Response, accessToken, rawRefreshToken);
+
+            var roles = (await _userManager.GetRolesAsync(user)).ToList();
+
+            return Ok(new AuthResponseDto
+            {
+                Email = user.Email ?? string.Empty,
+                Name = user.Name,
+                Roles = roles
+            });
         }
         catch (Exception ex)
         {
@@ -287,18 +316,126 @@ var htmlMessage = $@"
         }
     }
 
-
-        
     /// <summary>
-    /// Signs the user out.
+    /// Rotates the HttpOnly refresh token cookie and issues a new short-lived access token cookie.
+    /// Detects refresh token reuse and revokes all active tokens for the affected user.
+    /// </summary>
+    /// <param name="LanguageCode">Language code used for localized responses ("en" or "ar").</param>
+    /// <returns>The authenticated user's email, display name, and roles under AuthResponseDto.</returns>
+    [AllowAnonymous]
+    [HttpPost("refresh-token")]
+    [ProducesResponseType(typeof(AuthResponseDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(object), StatusCodes.Status401Unauthorized)]
+    public async Task<IActionResult> RefreshToken([FromQuery] string LanguageCode = "en")
+    {
+        if (!Request.Cookies.TryGetValue(_cookieSettings.RefreshTokenCookieName, out var rawRefreshToken) ||
+            string.IsNullOrWhiteSpace(rawRefreshToken))
+        {
+            return Unauthorized(new
+            {
+                response = LanguageCode == "ar" ? "رمز التحديث مفقود." : "Refresh token is missing."
+            });
+        }
+
+        var tokenHash = _tokenService.HashToken(rawRefreshToken);
+        var existingToken = await _context.RefreshTokens
+            .Include(rt => rt.User)
+            .FirstOrDefaultAsync(rt => rt.TokenHash == tokenHash);
+
+        if (existingToken == null)
+        {
+            _authCookieService.ClearAuthCookies(Response);
+            return Unauthorized(new
+            {
+                response = LanguageCode == "ar" ? "رمز التحديث غير صالح." : "Invalid refresh token."
+            });
+        }
+
+        if (existingToken.IsRevoked)
+        {
+            _logger.LogWarning("Refresh token reuse detected for user {UserId}", existingToken.UserId);
+            await _context.RevokeActiveRefreshTokensAsync(existingToken.UserId, "Refresh token reuse detected");
+            _authCookieService.ClearAuthCookies(Response);
+            return Unauthorized(new
+            {
+                response = LanguageCode == "ar"
+                    ? "تم اكتشاف إعادة استخدام رمز التحديث. يرجى تسجيل الدخول مرة أخرى."
+                    : "Refresh token reuse detected. Please log in again."
+            });
+        }
+
+        if (existingToken.IsExpired ||
+            existingToken.User == null ||
+            existingToken.User.IsBlocked ||
+            !existingToken.User.EmailConfirmed)
+        {
+            _authCookieService.ClearAuthCookies(Response);
+            return Unauthorized(new
+            {
+                response = LanguageCode == "ar"
+                    ? "انتهت صلاحية الجلسة. يرجى تسجيل الدخول مرة أخرى."
+                    : "Session expired or invalid. Please log in again."
+            });
+        }
+
+        var newRawRefreshToken = _tokenService.GenerateRefreshToken();
+        var newHash = _tokenService.HashToken(newRawRefreshToken);
+
+        existingToken.RevokedAt = DateTime.UtcNow;
+        existingToken.RevokedReason = "Rotated";
+        existingToken.ReplacedByTokenHash = newHash;
+
+        var replacementToken = new RefreshToken
+        {
+            UserId = existingToken.UserId,
+            TokenHash = newHash,
+            CreatedAt = DateTime.UtcNow,
+            ExpiresAt = DateTime.UtcNow.AddDays(_cookieSettings.RefreshTokenExpirationDays)
+        };
+
+        await _context.RefreshTokens.AddAsync(replacementToken);
+        await _context.SaveChangesAsync();
+
+        var newAccessToken = await _tokenService.CreateToken(existingToken.User);
+        _authCookieService.SetAuthCookies(Response, newAccessToken, newRawRefreshToken);
+
+        var roles = (await _userManager.GetRolesAsync(existingToken.User)).ToList();
+
+        return Ok(new AuthResponseDto
+        {
+            Email = existingToken.User.Email ?? string.Empty,
+            Name = existingToken.User.Name,
+            Roles = roles
+        });
+    }
+
+    /// <summary>
+    /// Signs the user out, revokes the current refresh token if present, and clears auth cookies.
     /// </summary>
     /// <returns>A confirmation message indicating the user has logged out.</returns>
+    [AllowAnonymous]
     [HttpPost("logout")]
     [ProducesResponseType(typeof(MessageResponseDto), StatusCodes.Status200OK)]
     public async Task<IActionResult> Logout()
     {
+        if (Request.Cookies.TryGetValue(_cookieSettings.RefreshTokenCookieName, out var rawRefreshToken) &&
+            !string.IsNullOrWhiteSpace(rawRefreshToken))
+        {
+            var tokenHash = _tokenService.HashToken(rawRefreshToken);
+            var existingToken = await _context.RefreshTokens
+                .FirstOrDefaultAsync(rt => rt.TokenHash == tokenHash);
+
+            if (existingToken != null && existingToken.IsActive)
+            {
+                existingToken.RevokedAt = DateTime.UtcNow;
+                existingToken.RevokedReason = "User logged out";
+                await _context.SaveChangesAsync();
+            }
+        }
+
+        _authCookieService.ClearAuthCookies(Response);
         await _signInManager.SignOutAsync();
-        return Ok(new { response  = "Logged out successfully" });
+        return Ok(new { response = "Logged out successfully" });
     }
 
     /// <summary>
@@ -397,6 +534,7 @@ var htmlMessage = $@"
         
         user.PasswordHash = _passwordHasher.HashPassword(user, model.NewPassword);
         await _context.SaveChangesAsync();
+        await _context.RevokeActiveRefreshTokensAsync(user.Id, "Password changed");
 
         return Ok(new {response = LanguageCode == "ar" ? "تم تحديث كلمة المرور بنجاح." : "Password updated successfully."});
     }
@@ -488,6 +626,7 @@ var htmlMessage = $@"
 
         if (result.Succeeded)
         {
+            await _context.RevokeActiveRefreshTokensAsync(user.Id, "Password reset");
             return Ok(new {response = LanguageCode == "ar" ? "تم إعادة تعيين كلمة المرور بنجاح." : "Your password has been reset successfully."});
         }
 

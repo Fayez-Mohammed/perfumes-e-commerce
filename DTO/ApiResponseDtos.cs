@@ -1,10 +1,11 @@
 namespace WallsShop.DTO;
 
-/// <summary>Authentication result containing user email and JWT bearer token.</summary>
+/// <summary>Authentication result containing user email, display name, and assigned roles (tokens are stored in HttpOnly cookies).</summary>
 public class AuthResponseDto
 {
     public string Email { get; set; } = string.Empty;
-    public string Token { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public List<string> Roles { get; set; } = new();
 }
 
 /// <summary>Current authenticated user information including role memberships.</summary>

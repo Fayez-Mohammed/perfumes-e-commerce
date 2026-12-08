@@ -302,6 +302,7 @@ public class DashBoardController : ControllerBase
         }
         user.IsBlocked = true;
         await _userManager.UpdateAsync(user);
+        await _context.RevokeActiveRefreshTokensAsync(user.Id, "User blocked");
         return Ok(new { response = "User has been blocked." });
     }
     /// <summary>Unblocks a previously blocked user account.</summary>
@@ -347,6 +348,7 @@ public class DashBoardController : ControllerBase
         if (user.IsBlocked)
         {
             await _userManager.UpdateSecurityStampAsync(user);
+            await _context.RevokeActiveRefreshTokensAsync(user.Id, "User blocked");
         }
 
         return Ok(new { response = user.IsBlocked ? "User has been blocked." : "User has been unblocked." });

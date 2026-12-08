@@ -40,9 +40,21 @@ public class WallShopContext : IdentityDbContext<User>
     public DbSet<NewProductColor> NewProductColors { get; set; }
     public DbSet<Color> ColorEntities { get; set; }
     public DbSet<Video> Videos { get; set; }
+    public DbSet<RefreshToken> RefreshTokens { get; set; }
     protected override void OnModelCreating(ModelBuilder mb)
 {
     base.OnModelCreating(mb);
+
+        mb.Entity<RefreshToken>(entity =>
+        {
+            entity.HasIndex(rt => rt.TokenHash).IsUnique();
+            entity.HasIndex(rt => rt.UserId).IsUnique(false);
+
+            entity.HasOne(rt => rt.User)
+                .WithMany()
+                .HasForeignKey(rt => rt.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
 
         mb.Entity<NewProductColor>()
     .HasKey(pc => new { pc.ProductId, pc.ColorId });
@@ -129,4 +141,26 @@ public class WallShopContext : IdentityDbContext<User>
         entity.Property(e => e.PriceBeforeDiscount).HasPrecision(18, 2);
     });
 }
+
+    /// <summary>
+    /// Revokes all active (unrevoked) refresh tokens belonging to the specified user.
+    /// </summary>
+    public async Task RevokeActiveRefreshTokensAsync(string userId, string reason, CancellationToken ct = default)
+    {
+        var activeTokens = await RefreshTokens
+            .Where(rt => rt.UserId == userId && rt.RevokedAt == null)
+            .ToListAsync(ct);
+
+        if (activeTokens.Count == 0)
+            return;
+
+        var now = DateTime.UtcNow;
+        foreach (var token in activeTokens)
+        {
+            token.RevokedAt = now;
+            token.RevokedReason = reason;
+        }
+
+        await SaveChangesAsync(ct);
+    }
 }
