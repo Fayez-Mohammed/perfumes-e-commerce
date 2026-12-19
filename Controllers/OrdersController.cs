@@ -43,6 +43,11 @@ public class OrdersController : ControllerBase
         _logger = logger;
     }
 
+    private string? GetUserId() => User.FindFirstValue(ClaimTypes.NameIdentifier);
+
+    private static bool IsArabic(string? languageCode) =>
+        string.Equals(languageCode, "ar", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Gets all orders placed by the currently authenticated user, including items and payment/delivery tracking info.</summary>
     /// <param name="LanguageCode">Language code used for localized labels ("ar" or "en", defaults to "ar").</param>
     /// <param name="ct">Cancellation token for the request.</param>
@@ -52,7 +57,7 @@ public class OrdersController : ControllerBase
     [ProducesResponseType(typeof(object), StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> GetMyOrders([FromQuery] string LanguageCode = "ar", CancellationToken ct = default)
     {
-        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        var userId = GetUserId();
         if (string.IsNullOrEmpty(userId)) return Unauthorized();
 
         var orders = await _orderRepo.GetUserOrdersAsync(userId, LanguageCode, ct);
@@ -70,12 +75,12 @@ public class OrdersController : ControllerBase
     [ProducesResponseType(typeof(object), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> GetMyOrderById(int id, [FromQuery] string LanguageCode = "ar", CancellationToken ct = default)
     {
-        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        var userId = GetUserId();
         if (string.IsNullOrEmpty(userId)) return Unauthorized();
 
         var order = await _orderRepo.GetUserOrderDetailsAsync(id, userId, LanguageCode, ct);
         if (order == null)
-            return NotFound(new { message = LanguageCode == "ar" ? "الطلب غير موجود" : "Order not found" });
+            return NotFound(new { message = IsArabic(LanguageCode) ? "الطلب غير موجود" : "Order not found" });
 
         return Ok(order);
     }
@@ -93,10 +98,10 @@ public class OrdersController : ControllerBase
     [ProducesResponseType(typeof(object), StatusCodes.Status502BadGateway)]
     public async Task<IActionResult> MakeOrder([FromBody] CreateOrderDto dto, [FromQuery] string LanguageCode = "en", CancellationToken ct = default)
     {
-        var ar = LanguageCode == "ar";
+        var ar = IsArabic(LanguageCode);
 
-        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-        if (userId == null) return Unauthorized(ar ? "توكين المستخدم غير صالح" : "Invalid User Token");
+        var userId = GetUserId();
+        if (string.IsNullOrEmpty(userId)) return Unauthorized(ar ? "توكين المستخدم غير صالح" : "Invalid User Token");
 
         // ---------- طريقة الدفع ----------
         var method = NormalizeMethod(dto.PaymentMethod);
@@ -138,6 +143,10 @@ public class OrdersController : ControllerBase
             "MakeOrder started for user {UserId}: PaymentMethod={PaymentMethod}, IntegrationId={IntegrationId}, ItemsCount={ItemsCount}, TotalCents={TotalCents}",
             userId, method, integrationId, cartItems.Count, totalCents);
 
+        var fullName = dto.FullName.Trim();
+        var phoneNumber = dto.PhoneNumber.Trim();
+        var shippingAddress = dto.Address.Trim();
+
         var order = new Order
         {
             UserId = userId,
@@ -145,11 +154,11 @@ public class OrdersController : ControllerBase
             // الأونلاين بيفضل "في انتظار الدفع" لحد ما الـ webhook يأكد الدفع
             Status = online ? "AwaitingPayment" : "Pending",
             TotalAmount = totalCents / 100m,
-            Note = dto.Note,
+            Note = dto.Note?.Trim(),
 
-            ReceiverName = dto.FullName,
-            ReceiverPhone = dto.PhoneNumber,
-            ShippingAddress = dto.Address,
+            ReceiverName = fullName,
+            ReceiverPhone = phoneNumber,
+            ShippingAddress = shippingAddress,
 
             PaymentMethod = method,
             PaymentStatus = online ? "Pending" : "Unpaid",
@@ -201,13 +210,13 @@ public class OrdersController : ControllerBase
                 .Select(i => new PaymobItem(i.ProductName ?? "Item", PaymobMoney.ToCents(i.UnitPrice), i.Quantity))
                 .ToList();
 
-            var (first, last) = SplitName(dto.FullName);
+            var (first, last) = SplitName(fullName);
             var billing = new PaymobBilling(
                 first,
                 last,
                 User.FindFirstValue(ClaimTypes.Email) ?? "customer@mariamperfumes.com",
-                NormalizePhone(dto.PhoneNumber),
-                dto.Address);
+                NormalizePhone(phoneNumber),
+                shippingAddress);
 
             var result = await _paymob.CreateIntentionAsync(
                 new PaymobIntentionRequest(totalCents, integrationId, order.PaymentReference!, order.Id, items, billing), ct);

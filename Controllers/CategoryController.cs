@@ -13,8 +13,8 @@ public class CategoryController(CategoryRepository repo) : ControllerBase
     /// <returns>An object containing the localized categories under the response property.</returns>
     [HttpGet("categories")]
     [ProducesResponseType(typeof(List<CategoryResponseDto>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> GetCategories([FromQuery] string LanguageCode )
+    public async Task<IActionResult> GetCategories([FromQuery] string LanguageCode = "en")
     {
-        return Ok(new {response = await repo.GetCategories(LanguageCode)});
+        return Ok(new { response = await repo.GetCategories(LanguageCode) });
     }
 }

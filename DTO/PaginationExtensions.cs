@@ -16,6 +16,17 @@ public static class PaginationExtensions
 
         var totalCount = await source.CountAsync();
 
+        if (totalCount == 0)
+        {
+            return new PagedResult<T>
+            {
+                Data = new List<T>(),
+                TotalPages = 0,
+                CurrentPage = pageNumber,
+                CategoryName = categoryName
+            };
+        }
+
         var totalPages = 0;
         if (pageSize > 0)
         {

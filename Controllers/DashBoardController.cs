@@ -2,6 +2,7 @@
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using System.Globalization;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
@@ -10,73 +11,56 @@ using WallsShop.Context;
 using WallsShop.DTO;
 using WallsShop.DTO.Dashboard;
 using WallsShop.Entity;
-using WallsShop.Properties.Entity;
 using WallsShop.Repository;
 using WallsShop.Repository.Dashboard;
 using WallsShop.Services;
-using static Org.BouncyCastle.Math.EC.ECCurve;
-using System.IO;
-using System.Text;
-using System.Xml.Serialization;
-using Microsoft.AspNetCore.Mvc;
-namespace WallsShop.Controllers.Dashboard;
 
+namespace WallsShop.Controllers.Dashboard;
 
 [ApiController]
 [Route("api/dashboard/[controller]")]
 [Authorize(Roles = "Admin")]
 public class DashBoardController : ControllerBase
 {
+    private const string PrimaryAdminEmail = "fayez00mohammed@gmail.com";
+
     private readonly ILogger<DashBoardController> _logger;
     private readonly WallShopContext _context;
-    private readonly ProductRepository producrrepo;
-    private readonly CartService _cartService;
-    private readonly WishlistRepository _wishlistService;
     private readonly UserManager<User> _userManager;
     private readonly DashboardCategoryRepository _categoryRepository;
     private readonly DashboardOfferRepository _offerRepository;
-    private readonly OrderRepository _orderRepository;
-    private readonly WishlistRepository _wishlistRepository;
-    private readonly FormRepository _formRepository;
     private readonly ProductRepository _productRepo;
     private readonly IWebHostEnvironment _env;
     private readonly IConfiguration _config;
-    private readonly SignInManager<User> _signInManager;
     private readonly OrderRepository _orderRepo;
+
     public DashBoardController(
-        DashboardCategoryRepository Categoryrepository,
+        DashboardCategoryRepository categoryRepository,
         DashboardOfferRepository offerRepository,
-        ProductRepository products,
         WallShopContext context,
-        CartService cartService,
-        WishlistRepository wishlistService,
         UserManager<User> userManager,
-        OrderRepository orderRepository,
-        WishlistRepository wishlistRepository,
-        FormRepository formRepository,
-       ProductRepository productRepo,
-       SignInManager<User> signInManager,
-       OrderRepository orderRepo,
-
-      IWebHostEnvironment env,
+        ProductRepository productRepo,
+        OrderRepository orderRepo,
+        IWebHostEnvironment env,
         IConfiguration config,
-
         ILogger<DashBoardController> logger)
     {
         _logger = logger;
         _context = context;
-        producrrepo = products;
-        _cartService = cartService;
-        _wishlistService = wishlistService;
         _userManager = userManager;
-        _categoryRepository = Categoryrepository;
+        _categoryRepository = categoryRepository;
         _offerRepository = offerRepository;
         _productRepo = productRepo;
         _env = env;
         _config = config;
-        _signInManager = signInManager;
         _orderRepo = orderRepo;
     }
+
+    private static bool IsArabic(string? languageCode) =>
+        string.Equals(languageCode, "ar", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsPrimaryAdmin(string? email) =>
+        string.Equals(email, PrimaryAdminEmail, StringComparison.OrdinalIgnoreCase);
     public class DashboardSummaryDto
     {
         public int TotalProducts { get; set; }
@@ -97,7 +81,7 @@ public class DashBoardController : ControllerBase
     {
         try
         {
-            var totalProducts = await producrrepo.GetTotalProductsCount();
+            var totalProducts = await _productRepo.GetTotalProductsCount();
             var totalCategories = await _categoryRepository.GetTotalCategoriesCount();
             var totalOffers = await _offerRepository.GetTotalOffersCount();
             var totalUsers = await _userManager.Users.CountAsync();
@@ -123,13 +107,6 @@ public class DashBoardController : ControllerBase
             return StatusCode(500, new { success = false, message = "حدث خطأ أثناء جلب ملخص لوحة التحكم" });
         }
     }
-    class ProductsToMangeDto
-    {
-        public int TotalProducts { get; set; }
-
-        public List<DashboardProductDto> Products { get; set; }
-    }
-
     /// <summary>Adds a new product, including its uploaded images.</summary>
     /// <param name="request">The multipart form data containing the product JSON and image files.</param>
     /// <returns>A JSON object with a success or failure message; 400 if the request data is invalid.</returns>
@@ -138,16 +115,28 @@ public class DashBoardController : ControllerBase
     [ProducesResponseType(typeof(object), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(object), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(object), StatusCodes.Status403Forbidden)]
-    public async Task<IActionResult> AddProduct([FromForm] ProductAddRequest request )
+    public async Task<IActionResult> AddProduct([FromForm] ProductAddRequest request)
     {
-
         if (!ModelState.IsValid)
             return BadRequest(new { response = "بيانات غير صحيحة", errors = ModelState });
-        var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
-        var productDto = JsonSerializer.Deserialize<ProductAddDto0>(request.Product, options);
+
+        ProductAddDto0? productDto;
+        try
+        {
+            var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+            productDto = string.IsNullOrWhiteSpace(request.Product)
+                ? null
+                : JsonSerializer.Deserialize<ProductAddDto0>(request.Product, options);
+        }
+        catch (JsonException)
+        {
+            return BadRequest("Invalid Product Data");
+        }
+
         if (productDto == null)
             return BadRequest("Invalid Product Data");
-        var result = await _productRepo.AddProduct(productDto,request.Images, _env, _config);
+
+        var result = await _productRepo.AddProduct(productDto, request.Images, _env, _config);
 
         if (result)
             return Ok(new { response = "تم إضافة المنتج بنجاح" });
@@ -163,19 +152,19 @@ public class DashBoardController : ControllerBase
     [ProducesResponseType(typeof(object), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(object), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(object), StatusCodes.Status403Forbidden)]
-    //  [Authorize(Roles = "Admin,SystemAdmin")]
     public async Task<IActionResult> DeleteProduct([FromQuery] int id)
     {
         if (id <= 0)
             return BadRequest(new { response = "معرف المنتج غير صحيح" });
 
-        var (success, message) = await _productRepo.DeleteProduct(id, _env);
+        var (success, message) = await _productRepo.DeleteProduct(id, _env, _config);
 
         if (success)
             return Ok(new { response = message });
 
         return BadRequest(new { response = message });
     }
+
     /// <summary>Retrieves all registered customers.</summary>
     /// <param name="LanguageCode">Language code ("ar" or "en") used to localize status labels and messages.</param>
     /// <returns>A JSON object with the customer list; 404 if no customers exist; 500 on failure.</returns>
@@ -187,15 +176,26 @@ public class DashBoardController : ControllerBase
     [ProducesResponseType(typeof(object), StatusCodes.Status500InternalServerError)]
     public async Task<IActionResult> GetAllCustomers([FromQuery] string LanguageCode = "en")
     {
+        bool ar = IsArabic(LanguageCode);
         try
         {
             var users = await _userManager.Users
+                .AsNoTracking()
                 .OrderBy(u => u.CreatedAt)
+                .Select(u => new
+                {
+                    u.Id,
+                    u.CreatedAt,
+                    u.Name,
+                    u.Email,
+                    u.PhoneNumber,
+                    u.IsBlocked
+                })
                 .ToListAsync();
 
-            if (users == null || users.Count == 0)
+            if (users.Count == 0)
             {
-                return NotFound(new { success = false, message = LanguageCode == "ar" ? "لا يوجد عملاء" : "No customers found" });
+                return NotFound(new { success = false, message = ar ? "لا يوجد عملاء" : "No customers found" });
             }
 
             var customerDtos = users
@@ -203,11 +203,11 @@ public class DashBoardController : ControllerBase
                 {
                     RowNum = index + 1,
                     Id = user.Id,
-                    CreatedAt = user.CreatedAt.ToString("yyyy-MM-dd"),
+                    CreatedAt = user.CreatedAt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
                     UserName = user.Name,
                     Email = user.Email,
                     PhoneNumber = user.PhoneNumber,
-                    Status=user.IsBlocked? LanguageCode == "ar" ? "محظور" : "Blocked" : LanguageCode == "ar" ? "نشط" : "Active"
+                    Status = user.IsBlocked ? (ar ? "محظور" : "Blocked") : (ar ? "نشط" : "Active")
                 })
                 .ToList();
 
@@ -216,11 +216,10 @@ public class DashBoardController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error fetching customers");
-            return StatusCode(500, new { success = false, message = LanguageCode == "ar" ? "حدث خطأ أثناء جلب العملاء" : "Error fetching customers" });
+            return StatusCode(500, new { success = false, message = ar ? "حدث خطأ أثناء جلب العملاء" : "Error fetching customers" });
         }
     }
 
- 
     /// <summary>Deletes a customer account by its identifier.</summary>
     /// <param name="id">The identifier of the customer to delete.</param>
     /// <returns>A JSON object with a success or failure message; 400 if the identifier is invalid or deletion fails; 404 if the customer is not found.</returns>
@@ -232,28 +231,30 @@ public class DashBoardController : ControllerBase
     [ProducesResponseType(typeof(object), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> DeleteCustomer([FromQuery] string id)
     {
-        if (string.IsNullOrEmpty(id))
+        if (string.IsNullOrWhiteSpace(id))
             return BadRequest(new { response = "معرف العميل غير صحيح" });
+
         var user = await _userManager.FindByIdAsync(id);
         if (user == null)
             return NotFound(new { response = "العميل غير موجود" });
-        if (user.Email?.ToLower() == "fayez00mohammed@gmail.com")
+
+        if (IsPrimaryAdmin(user.Email))
         {
             return BadRequest(new
             {
                 response = "This user cannot be Deleted."
             });
         }
+
         var result = await _userManager.DeleteAsync(user);
 
         if (result.Succeeded)
             return Ok(new { response = "تم حذف العميل بنجاح" });
 
-        // Aggregate error messages if any
         var errorMessage = string.Join("; ", result.Errors.Select(e => e.Description));
         return BadRequest(new { response = errorMessage });
     }
- 
+
     /// <summary>Updates an existing product, optionally adding new images and deleting existing ones.</summary>
     /// <param name="request">The multipart form data containing the product JSON, new images and image ids to delete.</param>
     /// <param name="LanguageCode">Language code ("ar" or "en") used to localize the response message.</param>
@@ -263,20 +264,32 @@ public class DashBoardController : ControllerBase
     [ProducesResponseType(typeof(object), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(object), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(object), StatusCodes.Status403Forbidden)]
-    public async Task<IActionResult> UpdateProduct( [FromForm] ProductUpdateRequest request, [FromQuery] string LanguageCode = "en")
+    public async Task<IActionResult> UpdateProduct([FromForm] ProductUpdateRequest request, [FromQuery] string LanguageCode = "en")
     {
-        var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
-        var productDto = JsonSerializer.Deserialize<ProductUpdateDto>(request.Product, options);
+        bool ar = IsArabic(LanguageCode);
+        ProductUpdateDto? productDto;
+        try
+        {
+            var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+            productDto = string.IsNullOrWhiteSpace(request.Product)
+                ? null
+                : JsonSerializer.Deserialize<ProductUpdateDto>(request.Product, options);
+        }
+        catch (JsonException)
+        {
+            return BadRequest(new { response = ar ? "فشل في تعديل المنتج" : "Failed to update product" });
+        }
+
+        if (productDto == null)
+            return BadRequest(new { response = ar ? "فشل في تعديل المنتج" : "Failed to update product" });
 
         var result = await _productRepo.UpdateProduct(request.Id, productDto, request.NewImages, request.DeleteImageIds, _env, _config);
 
         if (result)
-            return Ok(new { response = LanguageCode == "ar" ? "تم تعديل المنتج بنجاح" : "Product updated successfully" });
+            return Ok(new { response = ar ? "تم تعديل المنتج بنجاح" : "Product updated successfully" });
 
-        return BadRequest(new { response = LanguageCode == "ar" ? "فشل في تعديل المنتج" : "Failed to update product" });
+        return BadRequest(new { response = ar ? "فشل في تعديل المنتج" : "Failed to update product" });
     }
-   
-    
 
     /// <summary>Blocks a user account.</summary>
     /// <param name="userId">The identifier of the user to block.</param>
@@ -290,21 +303,26 @@ public class DashBoardController : ControllerBase
     [ProducesResponseType(typeof(object), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> BlockUser([FromQuery] string userId)
     {
-        
+        if (string.IsNullOrWhiteSpace(userId))
+            return BadRequest(new { response = "Invalid user id." });
+
         var user = await _userManager.FindByIdAsync(userId);
         if (user == null) return NotFound(new { response = "User not found." });
-        if (user.Email?.ToLower() == "fayez00mohammed@gmail.com")
+        if (IsPrimaryAdmin(user.Email))
         {
             return BadRequest(new
             {
                 response = "This user cannot be blocked."
             });
         }
+
         user.IsBlocked = true;
         await _userManager.UpdateAsync(user);
+        await _userManager.UpdateSecurityStampAsync(user);
         await _context.RevokeActiveRefreshTokensAsync(user.Id, "User blocked");
         return Ok(new { response = "User has been blocked." });
     }
+
     /// <summary>Unblocks a previously blocked user account.</summary>
     /// <param name="userId">The identifier of the user to unblock.</param>
     /// <returns>A JSON object with a confirmation message; 404 if the user is not found.</returns>
@@ -316,12 +334,16 @@ public class DashBoardController : ControllerBase
     [ProducesResponseType(typeof(object), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> UnBlockUser([FromQuery] string userId)
     {
+        if (string.IsNullOrWhiteSpace(userId))
+            return BadRequest(new { response = "Invalid user id." });
+
         var user = await _userManager.FindByIdAsync(userId);
         if (user == null) return NotFound(new { response = "User not found." });
         user.IsBlocked = false;
         await _userManager.UpdateAsync(user);
         return Ok(new { response = "User has been unblocked." });
     }
+
     /// <summary>Toggles the blocked status of a user account.</summary>
     /// <param name="userId">The identifier of the user whose blocked status is toggled.</param>
     /// <returns>A JSON object with the resulting block status message; 400 if the user cannot be modified; 404 if the user is not found.</returns>
@@ -334,15 +356,19 @@ public class DashBoardController : ControllerBase
     [ProducesResponseType(typeof(object), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> ToggleBlock([FromQuery] string userId)
     {
+        if (string.IsNullOrWhiteSpace(userId))
+            return BadRequest(new { response = "Invalid user id." });
+
         var user = await _userManager.FindByIdAsync(userId);
         if (user == null) return NotFound(new { response = "User not found." });
-        if (user.Email?.ToLower() == "fayez00mohammed@gmail.com")
+        if (IsPrimaryAdmin(user.Email))
         {
             return BadRequest(new
             {
                 response = "This user cannot be Deleted."
             });
         }
+
         user.IsBlocked = !user.IsBlocked;
         await _userManager.UpdateAsync(user);
         if (user.IsBlocked)
@@ -388,34 +414,31 @@ public class DashBoardController : ControllerBase
     [ProducesResponseType(typeof(object), StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> AddAdmin([FromBody] AdminAddDto model, [FromQuery] string LanguageCode = "en")
     {
+        bool ar = IsArabic(LanguageCode);
         if (!ModelState.IsValid)
-            return BadRequest(new { response = LanguageCode == "ar" ? "بيانات غير صحيحة" : "Invalid data", errors = ModelState });
+            return BadRequest(new { response = ar ? "بيانات غير صحيحة" : "Invalid data", errors = ModelState });
 
         var currentUserEmail = User.FindFirst(ClaimTypes.Email)?.Value
                                ?? User.FindFirst("email")?.Value;
 
-        if (currentUserEmail != "fayez00mohammed@gmail.com")
+        if (!IsPrimaryAdmin(currentUserEmail))
         {
             return Unauthorized(new
             {
-                response = LanguageCode == "ar"
+                response = ar
                     ? "غير مصرح لك بتنفيذ هذا الإجراء"
                     : "You are not authorized"
             });
         }
 
-
-
         var user = new User
         {
-           
             UserName = model.Email,
             Email = model.Email,
             Name = model.Name,
             PhoneNumber = model.PhoneNumber,
             CreatedAt = DateTime.UtcNow,
             EmailConfirmed = true
-            
         };
         var result = await _userManager.CreateAsync(user, model.Password);
         if (result.Succeeded)
@@ -427,8 +450,8 @@ public class DashBoardController : ControllerBase
                 UserName = user.Name,
                 Email = user.Email,
                 PhoneNumber = user.PhoneNumber,
-                CreatedAt = user.CreatedAt.ToString("yyyy-MM-dd"),
-                Status = user.IsBlocked ? (LanguageCode == "ar" ? "محظور" : "Blocked") : (LanguageCode == "ar" ? "نشط" : "Active")
+                CreatedAt = user.CreatedAt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                Status = user.IsBlocked ? (ar ? "محظور" : "Blocked") : (ar ? "نشط" : "Active")
             };
             return Ok(new { response = userDto });
         }
@@ -607,11 +630,11 @@ public async Task<IActionResult> DownloadOrdersXml([FromQuery] string LanguageCo
     [ProducesResponseType(typeof(object), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(object), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(object), StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> GetOrderDetails(int id,string LanguageCode="en")
+    public async Task<IActionResult> GetOrderDetails(int id, string LanguageCode = "en")
     {
-        var orderDetails = await _orderRepo.GetOrderDetailsByIdAsync(id,LanguageCode);
+        var orderDetails = await _orderRepo.GetOrderDetailsByIdAsync(id, LanguageCode);
         if (orderDetails == null)
-            return NotFound(LanguageCode == "ar" ? "الطلب غير موجود" : "Order not found");
+            return NotFound(IsArabic(LanguageCode) ? "الطلب غير موجود" : "Order not found");
 
         return Ok(orderDetails);
     }
@@ -628,15 +651,15 @@ public async Task<IActionResult> DownloadOrdersXml([FromQuery] string LanguageCo
         string? userId = null;
         if (User.Identity != null && User.Identity.IsAuthenticated)
         {
-            userId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+            userId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
         }
-        if (queryParameters.LanguageCode == "ar" || string.IsNullOrEmpty(queryParameters.LanguageCode))
+        if (IsArabic(queryParameters.LanguageCode) || string.IsNullOrEmpty(queryParameters.LanguageCode))
         {
-            var list = await producrrepo.GetProductsOverviewForDashboard(queryParameters, userId);
+            var list = await _productRepo.GetProductsOverviewForDashboard(queryParameters, userId);
 
             return Ok(new { Response = list });
         }
-        var list1 = await producrrepo.GetProductsTranslationOverviewForDashboard(queryParameters, userId);
+        var list1 = await _productRepo.GetProductsTranslationOverviewForDashboard(queryParameters, userId);
 
         return Ok(new { Response = list1 });
     }

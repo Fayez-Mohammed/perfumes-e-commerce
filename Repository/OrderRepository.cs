@@ -1,4 +1,6 @@
 using Microsoft.EntityFrameworkCore;
+using System.Globalization;
+using System.Net;
 using WallsShop.Context;
 using WallsShop.DTO;
 using WallsShop.Entity;
@@ -7,41 +9,53 @@ using WallsShop.Services;
 
 namespace WallsShop.Repository;
 
-public class OrderRepository(WallShopContext ctx, IServiceScopeFactory scopeFactory)
+public class OrderRepository(
+    WallShopContext ctx,
+    IServiceScopeFactory scopeFactory,
+    ILogger<OrderRepository> logger)
 {
+    private static bool IsArabic(string? languageCode) =>
+        string.Equals(languageCode, "ar", StringComparison.OrdinalIgnoreCase);
+
     public async Task<List<OrderDashboardDto>> GetAllOrdersForDashboardAsync(string LanguageCode = "en")
     {
-       
-        return await ctx.Orders
-            .Include(o => o.OrderDetailsList)
-             .Include(o => o.Customers) 
-            .OrderByDescending(o => o.OrderDate) 
-            .Select(o => new OrderDashboardDto
+        bool isArabic = IsArabic(LanguageCode);
+
+        var rows = await ctx.Orders
+            .AsNoTracking()
+            .OrderByDescending(o => o.OrderDate)
+            .Select(o => new
             {
-                Id = o.Id,
-              
+                o.Id,
                 CustomerName = o.ReceiverName ?? "Guest",
-                CustomerEmail = o.Customers.Email , 
+                CustomerEmail = o.Customers != null ? o.Customers.Email : null,
                 PhoneNumber = o.ReceiverPhone,
                 Address = o.ShippingAddress,
-
-                OrderDate = o.OrderDate.ToString("yyyy-MM-dd"),
+                o.OrderDate,
                 ItemsCount = o.OrderDetailsList.Count,
-
                 TotalPrice = o.TotalAmount,
-                Status = LanguageCode == "ar"
-                    ? (o.Status == "Confirmed" ? "مؤكد"
-                        : o.Status == "Pending" ? "معلق"
-                        : o.Status == "Shipped" ? "تم الشحن"
-                        : o.Status == "Delivered" ? "تم التوصيل"
-                        : o.Status == "AwaitingPayment" ? "في انتظار الدفع"
-                        : "ملغي")
-                    : o.Status,
-                Note=o.Note,
+                o.Status,
+                o.Note,
                 PaymentMethod = o.PaymentMethod ?? "COD",
-                PaymentStatus = o.PaymentStatus ?? "Unpaid",
+                PaymentStatus = o.PaymentStatus ?? "Unpaid"
             })
             .ToListAsync();
+
+        return rows.Select(o => new OrderDashboardDto
+        {
+            Id = o.Id,
+            CustomerName = o.CustomerName,
+            CustomerEmail = o.CustomerEmail,
+            PhoneNumber = o.PhoneNumber,
+            Address = o.Address,
+            OrderDate = o.OrderDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            ItemsCount = o.ItemsCount,
+            TotalPrice = o.TotalPrice,
+            Status = TranslateStatus(o.Status, isArabic),
+            Note = o.Note,
+            PaymentMethod = o.PaymentMethod,
+            PaymentStatus = o.PaymentStatus
+        }).ToList();
     }
     public async Task<ConfirmOrderResult> ConfirmOrderStatusAsync(int orderId)
     {
@@ -69,33 +83,33 @@ public class OrderRepository(WallShopContext ctx, IServiceScopeFactory scopeFact
         return ConfirmOrderResult.Ok;
     }
 
-    // دالة إرسال الإيميل للعميل في الخلفية
     private void NotifyCustomerInBackground(int orderId, string? userId, string? customerName, decimal totalAmount)
     {
-        // التأكد من أن المستخدم مسجل ولديه ID
         if (string.IsNullOrEmpty(userId)) return;
+
+        var encodedCustomerName = WebUtility.HtmlEncode(
+            string.IsNullOrWhiteSpace(customerName) ? "عميلنا العزيز" : customerName.Trim());
+        var year = DateTime.UtcNow.Year;
 
         _ = Task.Run(async () =>
         {
-            using var scope = scopeFactory.CreateScope();
-
-            var scopedContext = scope.ServiceProvider.GetRequiredService<WallShopContext>();
-            var scopedEmailService = scope.ServiceProvider.GetRequiredService<IEmailService>();
-
             try
             {
-                // 1. جلب إيميل العميل من جدول الـ Users
+                using var scope = scopeFactory.CreateScope();
+                var scopedContext = scope.ServiceProvider.GetRequiredService<WallShopContext>();
+                var scopedEmailService = scope.ServiceProvider.GetRequiredService<IEmailService>();
+
                 var userEmail = await scopedContext.Users
+                    .AsNoTracking()
                     .Where(u => u.Id == userId)
                     .Select(u => u.Email)
                     .FirstOrDefaultAsync();
 
                 if (string.IsNullOrEmpty(userEmail)) return;
 
-                // 2. تجهيز تصميم الإيميل (HTML Template)
                 string subject = $"✅ تم تأكيد طلبك رقم #{orderId} - Mariam Perfumes";
 
-                string commonStyle = @"
+                const string commonStyle = @"
                     body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f4f7f6; margin: 0; padding: 0; }
                     .container { max-width: 600px; margin: 30px auto; background-color: #ffffff; border-radius: 12px; box-shadow: 0 5px 20px rgba(0,0,0,0.05); overflow: hidden; }
                     .header { background-color: #27ae60; padding: 25px; text-align: center; }
@@ -127,7 +141,7 @@ public class OrderRepository(WallShopContext ctx, IServiceScopeFactory scopeFact
                             <h1>Mariam Perfumes</h1>
                         </div>
                         <div class='content'>
-                            <div class='greeting'>مرحباً {customerName ?? "عميلنا العزيز"}،</div>
+                            <div class='greeting'>مرحباً {encodedCustomerName}،</div>
                             <div class='message'>
                                 يسعدنا إخبارك بأنه قد تم تأكيد طلبك بنجاح! جاري الآن تجهيز العطور الخاصة بك لشحنها في أقرب وقت ممكن.
                             </div>
@@ -148,31 +162,21 @@ public class OrderRepository(WallShopContext ctx, IServiceScopeFactory scopeFact
                         </div>
                         <div class='footer'>
                             <p>شكراً لتسوقك من Mariam Perfumes للعطور الفاخرة.</p>
-                            <p>© {DateTime.Now.Year} جميع الحقوق محفوظة.</p>
+                            <p>© {year} جميع الحقوق محفوظة.</p>
                         </div>
                     </div>
                 </body>
                 </html>";
 
-                // 3. إرسال الإيميل للعميل
                 await scopedEmailService.SendEmailAsync(userEmail, subject, htmlMessage);
             }
             catch (Exception ex)
             {
-                // تسجيل الخطأ بصمت لكي لا يتعطل النظام
-                Console.WriteLine($"Error sending order confirmation email to customer: {ex.Message}");
+                logger.LogError(ex, "Error sending order confirmation email for order {OrderId}.", orderId);
             }
         });
     }
-    //public async Task<bool> ConfirmOrderStatusAsync(int orderId)
-    //{
-    //    var order = await ctx.Orders.FindAsync(orderId);
-    //    if (order == null) return false;
 
-    //    order.Status = "Confirmed";
-    //    await ctx.SaveChangesAsync();
-    //    return true;
-    //}
     public async Task<bool> CancelOrderStatusAsync(int orderId)
     {
         var order = await ctx.Orders.FindAsync(orderId);
@@ -192,79 +196,6 @@ public class OrderRepository(WallShopContext ctx, IServiceScopeFactory scopeFact
         await ctx.SaveChangesAsync();
         return true;
     }
-    //public async Task<OrderDetailsDto?> GetOrderDetailsByIdAsync(int orderId,string LanguageCode="en")
-    //{
-    //    var order = await ctx.Orders
-    //        .Include(o => o.OrderDetailsList).ThenInclude(od => od.Variant)
-    //        .Include(o => o.OrderDetailsList).ThenInclude(od => od.Product).ThenInclude(od=>od.NewProductColors).ThenInclude(od=>od.Color)
-    //        .Include(o => o.OrderDetailsList).ThenInclude(od => od.Product).ThenInclude(od=>od.Images)
-    //        .Include(o => o.Customers) 
-    //        .FirstOrDefaultAsync(o => o.Id == orderId);
-
-    //   // var colors= await ctx.Colors.ToListAsync();
-    //    if (order == null) return null;
-    //    if (LanguageCode == "ar")
-    //    {
-    //        return new OrderDetailsDto
-    //        {
-    //            Id = order.Id,
-    //            CustomerName = order.ReceiverName ?? "Guest",
-    //            CustomerEmail = order.Customers.Email ?? "N/A",
-    //            PhoneNumber = order.ReceiverPhone,
-    //            Address = order.ShippingAddress,
-    //            OrderDate = order.OrderDate.ToString("MMM dd, yyyy"),
-    //            TotalPrice = order.TotalAmount,
-    //            Status = order.Status,
-
-    //            Items = order.OrderDetailsList.Select(od => new OrderItemDto
-    //            {
-    //                ProductId = od.ProductId,
-    //                ProductName = od.ProductName,
-    //                //VariantId = od.VariantId,
-    //                // Type = od.Type,
-    //                // Size= od.Size,
-    //                ImageUrl=od.Product.Images.Select(i=>i.RelativePath).ToList(),
-    //                Type = od.Variant.Type,
-    //                Size = od.Variant.Size,
-    //                Color = od.Product.NewProductColors.FirstOrDefault()?.Color.ColorName ?? od.Color,
-    //                Price = od.Price,
-    //                Quantity = od.Quantity
-    //            }).ToList()
-    //        };
-    //    }
-    //    else
-    //    {
-    //        return new OrderDetailsDto
-    //        {
-    //            Id = order.Id,
-    //            CustomerName = order.ReceiverName ?? "Guest",
-    //            CustomerEmail = order.Customers.Email ?? "N/A",
-    //            PhoneNumber = order.ReceiverPhone,
-    //            Address = order.ShippingAddress,
-    //            OrderDate = order.OrderDate.ToString("MMM dd, yyyy"),
-    //            TotalPrice = order.TotalAmount,
-    //            Status = order.Status,
-
-    //            Items = order.OrderDetailsList.Select(od => new OrderItemDto
-    //            {
-    //                ProductId = od.ProductId,
-    //                ProductName =od.Product.NameEN, //od.ProductName,
-    //                                                //VariantId = od.VariantId,
-    //                                                // Type = od.Type,
-    //                                                // Size= od.Size,
-    //                ImageUrl = od.Product.Images.Select(i => i.RelativePath).ToList(),
-
-    //                Type = od.Variant.EnglishType,
-    //                Size = od.Variant.EnglishSize,
-    //                Color = od.Product.NewProductColors.FirstOrDefault()?.Color.EnglishColor ?? od.Color,
-
-    //                Price = od.Price,
-    //                Quantity = od.Quantity
-    //            }).ToList()
-    //        };
-    //    }
-
-    //    }
 
     private static string TranslateStatus(string status, bool isArabic)
     {
@@ -302,7 +233,7 @@ public class OrderRepository(WallShopContext ctx, IServiceScopeFactory scopeFact
         string languageCode = "ar",
         CancellationToken ct = default)
     {
-        bool isArabic = languageCode.Equals("ar", StringComparison.OrdinalIgnoreCase);
+        bool isArabic = IsArabic(languageCode);
 
         var orders = await BuildUserOrderQuery()
             .Where(o => o.UserId == userId)
@@ -318,7 +249,7 @@ public class OrderRepository(WallShopContext ctx, IServiceScopeFactory scopeFact
         string languageCode = "ar",
         CancellationToken ct = default)
     {
-        bool isArabic = languageCode.Equals("ar", StringComparison.OrdinalIgnoreCase);
+        bool isArabic = IsArabic(languageCode);
 
         var order = await BuildUserOrderQuery()
             .FirstOrDefaultAsync(o => o.Id == orderId && o.UserId == userId, ct);
@@ -444,8 +375,8 @@ public class OrderRepository(WallShopContext ctx, IServiceScopeFactory scopeFact
 
     public async Task<OrderDetailsDto?> GetOrderDetailsByIdAsync(int orderId, string LanguageCode = "en")
     {
-        // أضفنا AsSplitQuery لتحسين الأداء ومنع مشكلة Cartesian Explosion الناتجة عن كثرة الـ Includes
         var order = await ctx.Orders
+            .AsNoTracking()
             .Include(o => o.OrderDetailsList).ThenInclude(od => od.Variant)
             .Include(o => o.OrderDetailsList).ThenInclude(od => od.Product).ThenInclude(p => p.NewProductColors).ThenInclude(npc => npc.Color)
             .Include(o => o.OrderDetailsList).ThenInclude(od => od.Product).ThenInclude(p => p.Images)
@@ -455,44 +386,29 @@ public class OrderRepository(WallShopContext ctx, IServiceScopeFactory scopeFact
 
         if (order == null) return null;
 
-        bool isArabic = LanguageCode.ToLower() == "ar";
+        bool isArabic = IsArabic(LanguageCode);
 
         return new OrderDetailsDto
         {
             Id = order.Id,
             CustomerName = order.ReceiverName ?? "Guest",
-            // حماية من الـ Null لو لم يكن هناك Customer
-            CustomerEmail = order.Customers?.Email ,
+            CustomerEmail = order.Customers?.Email,
             PhoneNumber = order.ReceiverPhone,
             Address = order.ShippingAddress,
-            OrderDate = order.OrderDate.ToString("yyyy-MM-dd"),
+            OrderDate = order.OrderDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             TotalPrice = order.TotalAmount,
-            //    Status = order.Status,
             Status = TranslateStatus(order.Status, isArabic),
             PaymentMethod = order.PaymentMethod ?? "COD",
             PaymentStatus = order.PaymentStatus ?? "Unpaid",
-
             Note = order.Note,
-            // حماية الـ List والتأكد من عدم حدوث NullReference
             Items = order.OrderDetailsList?.Select(od => new OrderItemDto
             {
                 ProductId = od.ProductId,
-
-                // تحديد الاسم بناءً على اللغة
                 ProductName = isArabic ? od.ProductName : (od.Product?.NameEN ?? od.ProductName),
-
-                // حماية الـ Images من الـ Null
                 ImageUrl = od.Product?.Images?.Select(i => i.RelativePath).ToList() ?? new List<string>(),
-
-                // حماية الـ Variant من الـ Null
-                Type = isArabic ? (od.Variant?.Type) : (od.Variant?.EnglishType ),
-                Size = isArabic ? (od.Variant?.Size ) : (od.Variant?.EnglishSize ),
-
-                // حماية الألوان المدمجة
-                Color = isArabic
-                    ? (od.Product?.NewProductColors?.FirstOrDefault()?.Color?.ColorName ?? od.Color )
-                    : (od.Product?.NewProductColors?.FirstOrDefault()?.Color?.EnglishColor ?? od.Color ),
-
+                Type = isArabic ? od.Variant?.Type : od.Variant?.EnglishType,
+                Size = isArabic ? od.Variant?.Size : od.Variant?.EnglishSize,
+                Color = ResolveItemColor(od, isArabic),
                 Price = od.Price,
                 Quantity = od.Quantity
             }).ToList() ?? new List<OrderItemDto>()

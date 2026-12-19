@@ -19,7 +19,7 @@ using ResetPasswordRequest = WallsShop.DTO.ResetPasswordRequest;
 [Route("api/[controller]")]
 public class AccountController : ControllerBase
 {
-    private const string DefaultFrontendUrl = "https://mariam-perfumes-next-latest.vercel.app";
+    private const string DefaultFrontendUrl = "https://mariam-perfume.runasp.net";
     private static readonly TimeSpan EmailCooldownDuration = TimeSpan.FromSeconds(60);
 
     private readonly UserManager<User> _userManager;
@@ -1081,7 +1081,10 @@ public class AccountController : ControllerBase
     {
         var token = await _userManager.GenerateEmailConfirmationTokenAsync(user);
         var encodedToken = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(token));
-        var callbackUrl = $"{_frontendUrl}?token={encodedToken}&email={Uri.EscapeDataString(user.Email!)}";
+        var confirmBaseUrl = _frontendUrl.EndsWith("/confirm-email", StringComparison.OrdinalIgnoreCase)
+            ? _frontendUrl
+            : $"{_frontendUrl}/confirm-email";
+        var callbackUrl = $"{confirmBaseUrl}?token={encodedToken}&email={Uri.EscapeDataString(user.Email!)}";
 
         var htmlMessage = $@"
 <!DOCTYPE html>

@@ -1,74 +1,56 @@
-﻿using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
-using System.Diagnostics.CodeAnalysis;
+﻿using Microsoft.EntityFrameworkCore;
 using System.Linq.Expressions;
 using WallsShop.Context;
 using WallsShop.DTO;
 using WallsShop.Entity;
 using WallsShop.Extensions;
+using WallsShop.Helpers;
 using WallsShop.Properties.Entity;
- 
 
 namespace WallsShop.Repository;
 
-public class ProductRepository(WallShopContext ctx)
+public class ProductRepository(WallShopContext ctx, ILogger<ProductRepository> logger)
 {
 
-    public async Task<PagedResult<ProductResponseDto>> GetArabicProductById(QueryParameters queryParameters, string? userId = null)
+    private async Task<(IQueryable<Product> Query, string CategoryNameDisplay)> BuildFilteredProductQueryAsync(
+        QueryParameters queryParameters,
+        bool includeIdFilter = true)
     {
         var query = ctx.Products.AsNoTracking().AsQueryable();
-        query.Include(c => c.CategoryImage);
-        query.Include(c => c.NewProductColors).ThenInclude(c=>c.Color);
-      
-        if (queryParameters.search != null)
+
+        if (!string.IsNullOrWhiteSpace(queryParameters.search))
         {
-
-            query = query.Where(a => a.Name.Contains(queryParameters.search) || a.Descriptions.Contains(queryParameters.search));
-
-
-
+            var term = queryParameters.search.Trim();
+            query = query.Where(t =>
+                (t.NameEN != null && t.NameEN.Contains(term)) ||
+                (t.DescriptionsEN != null && t.DescriptionsEN.Contains(term)) ||
+                (t.Name != null && t.Name.Contains(term)) ||
+                (t.Descriptions != null && t.Descriptions.Contains(term)));
         }
-        string categoryNameDisplay = "All Categories";
-        //if (!string.IsNullOrEmpty(queryParameters.category))
-        //{
-        //    var cat = queryParameters.category.ToLower();
-        //    query = query.Where(a => a.Category.ToLower() == cat);
-        //    categoryNameDisplay = queryParameters.category;
-        //}
-        if (!string.IsNullOrEmpty(queryParameters.category))
+
+        var isEnglish = string.Equals(queryParameters.LanguageCode, "en", StringComparison.OrdinalIgnoreCase);
+        var categoryNameDisplay = isEnglish ? "All Categories" : "كل الاقسام";
+
+        if (!string.IsNullOrWhiteSpace(queryParameters.category))
         {
-            var cat = queryParameters.category.ToLower();
-            query = query.Where(a => a.CategoryImage.CategoryValue.ToLower() == cat);
-            var category = await ctx.CategoryImages.FirstOrDefaultAsync(c => c.CategoryValue.ToLower() == cat);
-            if (category != null)
-            {
-                categoryNameDisplay = queryParameters.LanguageCode == "en" ? category.CategoryValue.Replace("-", " ") : category.Category.Replace("-", " ");
+            var cat = queryParameters.category.Trim().ToLower();
+            query = query.Where(a => a.CategoryImage != null && a.CategoryImage.CategoryValue.ToLower() == cat);
 
-            }
-            else
-            {
-                categoryNameDisplay = queryParameters.category;
-            }
+            var category = await ctx.CategoryImages
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.CategoryValue.ToLower() == cat);
+
+            categoryNameDisplay = category != null
+                ? (isEnglish ? category.CategoryValue.Replace("-", " ") : category.Category.Replace("-", " "))
+                : queryParameters.category;
         }
-        int currentPage = queryParameters.page > 0 ? queryParameters.page : 1;
 
-        //////////////
-        var wishlistIds = await GetWishlistIdsAsync(userId, queryParameters.Ids);
-        /////////////////////
-
-
-        if (queryParameters.id > 0)
+        if (includeIdFilter && queryParameters.id > 0)
         {
             query = query.Where(a => a.Id == queryParameters.id);
         }
-        //var totalCount = await query.CountAsync();
 
-        //var pageSize = queryParameters.pageSize > 0 ? queryParameters.pageSize : 10;
-        //var currentPage = queryParameters.page > 0 ? queryParameters.page : 1;
-
-        //var totalPages = (int)Math.Ceiling((double)totalCount / pageSize);
-
-        query = (queryParameters.order ?? "").ToLower() switch
+        query = (queryParameters.order ?? string.Empty).Trim().ToLowerInvariant() switch
         {
             "price_asc" => query.OrderBy(a => a.Price),
             "price_desc" => query.OrderByDescending(a => a.Price),
@@ -76,93 +58,56 @@ public class ProductRepository(WallShopContext ctx)
             "rating_asc" => query.OrderBy(a => a.AverageRate),
             "latest_asc" => query.OrderBy(a => a.Created),
             "latest_desc" => query.OrderByDescending(a => a.Created),
-            _ => query.OrderBy(a => a.Id) // Default ordering is good practice for pagination
+            _ => query.OrderBy(a => a.Id)
         };
 
+        return (query, categoryNameDisplay);
+    }
 
-        //if (queryParameters.page > 0 && queryParameters.pageSize > 0)
-        //{
-        //    var skip = (queryParameters.page - 1) * queryParameters.pageSize;
-        //    query = query.Skip(skip).Take(queryParameters.pageSize);
-        //}
-
-
-        //return await query.Select(p => new ProductResponseDto
-        //{
-        //    Id = p.Id,
-        //    Name = p.Name,
-        //    Price = p.Price,
-        //    PriceAfterDiscount = p.PriceAfterDiscount,
-        //    Description = p.Descriptions,
-        //    ShortDescription = p.FullDescription,
-        //    Category = p.Category.Replace("-"," "),
-        //    CateogryValue = p.CategoryValue,
-        //    SKU = p.SKU,
-        //    IsInWishList = wishlistIds.Contains(p.Id),
-        //    Images = p.Images.Select(img => new ProductImageDto
-        //    {
-        //        Path = img.RelativePath
-        //    }).ToList(),
-        //    Colors = p.Colors.Where(a=>a.LanguageCode == "ar").Select(c => c.Color).ToList(),
-        //    Variants = p.Variants
-        //        .Where(a=>a.LanguageCode == "ar")
-        //        .Select(v => new ProductVariantDto
-        //    {
-        //        Id = v.Id,
-        //        Type = v.Type,
-        //        Size = v.Size,
-        //        Price = v.Price,
-        //        PriceBeforeDiscount = v.PriceBeforeDiscount ?? 0
-        //    }).ToList()
-        //}).ToListAsync();
-
-
-
-        var dtoQuery = query.Select(p => new ProductResponseDto
-        {
-            Id = p.Id,
-            Name = p.Name,
-            Price = p.Price,
-            PriceAfterDiscount = p.PriceAfterDiscount,
-            //   Description = p.Descriptions.Replace("\r\n", "\n"),
-            Descriptions = p.Descriptions
-    .Split(new[] { "\r\n", "\n", "\r" }, StringSplitOptions.RemoveEmptyEntries)
-    .ToList(),
-
-            AverageRate = p.AverageRate,
-
-
-            ShortDescription = p.FullDescription,
-            Category = p.CategoryImage.Category.Replace("-", " "),
-            CateogryValue = p.CategoryImage.CategoryValue,
-            SKU = p.SKU,
-
-            PageNumber = currentPage,
-
-            IsInWishList = wishlistIds.Contains(p.Id),
-            Images = p.Images.Select(img => new ProductImageDto { Path = img.RelativePath }).ToList(),
-            // Colors = p.Colors.Where(a => a.LanguageCode == "ar").Select(c => c.Color).ToList(),
-            //  Colors = p.NewProductColors.Where(c => c.ProductId == p.Id).Select(c => c.Color.ColorName).ToList(),
-            Colors = p.NewProductColors
-    .Where(c => c.ProductId == p.Id)
-    .Select(c => new ColorDto
+    public async Task<PagedResult<ProductResponseDto>> GetArabicProductById(QueryParameters queryParameters, string? userId = null)
     {
-        ColorId = c.Color.Id,
-        ColorName = c.Color.ColorName
-    })
-    .ToList(),
+        var (query, categoryNameDisplay) = await BuildFilteredProductQueryAsync(queryParameters);
+        int currentPage = queryParameters.page > 0 ? queryParameters.page : 1;
+        var wishlistIds = await GetWishlistIdsAsync(userId, queryParameters.Ids);
 
-
-            Variants = p.Variants.Where(a => a.LanguageCode == "ar")
-                .Select(v => new ProductVariantDto
-                {
-                    Id = v.Id,
-                    Type = v.Type,
-                    Size = v.Size,
-                    Price = v.Price,
-                    PriceBeforeDiscount = v.PriceBeforeDiscount ?? 0
-                }).ToList()
-        });
+        var dtoQuery = query
+            .AsSplitQuery()
+            .Select(p => new ProductResponseDto
+            {
+                Id = p.Id,
+                Name = p.Name,
+                Price = p.Price,
+                PriceAfterDiscount = p.PriceAfterDiscount,
+                Descriptions = (p.Descriptions ?? string.Empty)
+                    .Split(new[] { "\r\n", "\n", "\r" }, StringSplitOptions.RemoveEmptyEntries)
+                    .ToList(),
+                AverageRate = p.AverageRate,
+                ShortDescription = p.FullDescription,
+                Category = p.CategoryImage != null ? p.CategoryImage.Category.Replace("-", " ") : null,
+                CateogryValue = p.CategoryImage != null ? p.CategoryImage.CategoryValue : null,
+                SKU = p.SKU,
+                PageNumber = currentPage,
+                IsInWishList = wishlistIds.Contains(p.Id),
+                Images = p.Images.Select(img => new ProductImageDto { Path = img.RelativePath }).ToList(),
+                Colors = p.NewProductColors
+                    .Select(c => new ColorDto
+                    {
+                        ColorId = c.Color.Id,
+                        ColorName = c.Color.ColorName
+                    })
+                    .ToList(),
+                Variants = p.Variants
+                    .Where(a => a.LanguageCode == "ar")
+                    .Select(v => new ProductVariantDto
+                    {
+                        Id = v.Id,
+                        Type = v.Type,
+                        Size = v.Size,
+                        Price = v.Price,
+                        PriceBeforeDiscount = v.PriceBeforeDiscount ?? 0
+                    })
+                    .ToList()
+            });
 
         return await dtoQuery.ToPagedListAsync(
             queryParameters.page,
@@ -173,160 +118,52 @@ public class ProductRepository(WallShopContext ctx)
 
     public async Task<PagedResult<ProductTranslationDto>> GetEnglishProductById(QueryParameters queryParameters, string? userId = null)
     {
-
-        //var query = ctx
-        //    .ProductTranslations
-        //    .Include(t => t.Product)
-        //    .ThenInclude(p => p.NewProductColors)
-        //    .ThenInclude(c => c.Color)
-        //    .Include(t => t.Product)
-        //    .ThenInclude(p => p.Variants)
-        //    .Include(t => t.Product)
-        //    .ThenInclude(t => t.Images)
-        //    .Include(t => t.Product).ThenInclude(c => c.CategoryImage)
-        //    .AsQueryable();
-        var query = ctx.Products.AsNoTracking().AsQueryable();
-        query= query.Include(c => c.CategoryImage);
-        query= query.Include(c => c.NewProductColors).ThenInclude(c => c.Color);
-        if (queryParameters.search != null)
-        {
-
-            var translatedProductIds = await ctx.Products
-                .Where(t => (t.NameEN != null && t.NameEN.Contains(queryParameters.search)) ||
-                            (t.DescriptionsEN != null && t.DescriptionsEN.Contains(queryParameters.search)) ||
-                            (t.Name != null && t.Name.Contains(queryParameters.search)) ||
-                            t.Descriptions.Contains(queryParameters.search))
-                .Select(t => t.Id)
-                .ToListAsync();
-            query = query.Where(a => translatedProductIds.Contains(a.Id));
-
-
-        }
-        string categoryNameDisplay = "";
-        if (queryParameters.LanguageCode == "en")
-            categoryNameDisplay = "All Categories";
-        else
-            categoryNameDisplay = "كل الاقسام";
-        //if (!string.IsNullOrEmpty(queryParameters.category))
-        //{
-        //    var cat = queryParameters.category.ToLower();
-        //    query = query.Where(a => a.Category.ToLower() == cat);
-        //    categoryNameDisplay = queryParameters.category;
-        //}
-        if (!string.IsNullOrEmpty(queryParameters.category))
-        {
-            var cat = queryParameters.category.ToLower();
-            query = query.Where(a => a.CategoryImage.CategoryValue.ToLower() == cat);
-            var category = await ctx.CategoryImages.FirstOrDefaultAsync(c => c.CategoryValue.ToLower() == cat);
-            if (category != null)
-            {
-                categoryNameDisplay = queryParameters.LanguageCode == "en" ? category.CategoryValue.Replace("-", " ") : category.Category.Replace("-", " ");
-
-            }
-            else
-            {
-                categoryNameDisplay = queryParameters.category;
-            }
-        }
+        var (query, categoryNameDisplay) = await BuildFilteredProductQueryAsync(queryParameters);
         int currentPage = queryParameters.page > 0 ? queryParameters.page : 1;
         var wishlistIds = await GetWishlistIdsAsync(userId, queryParameters.Ids);
 
-        if (queryParameters.id > 0)
-        {
-            query = query.Where(a => a.Id == queryParameters.id);
-        }
-
-        //if (!string.IsNullOrEmpty(queryParameters.category))
-        //{
-        //    query = query.Where(a => a.Category.ToLower() == queryParameters.category.ToLower());
-        //}
-
-        //if (queryParameters.page > 0 && queryParameters.pageSize > 0)
-        //{
-        //    var skip = (queryParameters.page - 1) * queryParameters.pageSize;
-        //    query = query.Skip(skip).Take(queryParameters.pageSize);
-        //}
-
-
-        query = queryParameters.order.ToLower() switch
-        {
-            "price_asc" => query.OrderBy(a => a.Price),
-            "price_desc" => query.OrderByDescending(a => a.Price),
-            "rating_desc" => query.OrderByDescending(a => a.AverageRate),
-            "rating_asc" => query.OrderBy(a => a.AverageRate),
-            "latest_asc" => query.OrderBy(a => a.Created),
-            "latest_desc" => query.OrderByDescending(a => a.Created),
-            _ => query
-        };
-        var dtoQuery = query.Select(pt => new ProductTranslationDto
-        {
-            Id = pt.Id,
-            // ProductId = pt.ProductId,
-            Name = pt.NameEN,
-            ShortDescription = pt.ShortDescriptionEn,//.Split(new string[] { "\n" }, StringSplitOptions.RemoveEmptyEntries)[0],
-            Descriptions = pt.DescriptionsEN.Split(new[] { "\n", "\r" }, StringSplitOptions.RemoveEmptyEntries).ToList(),
-            Category = pt.CategoryImage.CategoryValue.Replace("-", " "),
-            CateogryValue = pt.CategoryImage.CategoryValue,
-            AverageRate = pt.AverageRate,
-
-            PageNumber = currentPage,
-
-            //Variants = pt.Product.Variants.Where(a => a.LanguageCode == "ar").ToList(),
-            Variants = pt.Variants.Where(a => a.LanguageCode == "ar")
-                .Select(v => new ProductVariantDto
-                {
-                    Id = v.Id,
-                    Type = v.EnglishType,
-                    Size = v.EnglishSize,
-                    Price = v.Price,
-                    PriceBeforeDiscount = v.PriceBeforeDiscount ?? 0
-                }).ToList(),
-
-            Price = pt.Price,
-            PriceAfterDiscount = pt.PriceAfterDiscount,
-            SKU = pt.SKU,
-            IsInWishList = wishlistIds.Contains(pt.Id),
-            Images = pt.Images.Select(img => new ProductImageDto()
+        var dtoQuery = query
+            .AsSplitQuery()
+            .Select(pt => new ProductTranslationDto
             {
-                Path = img.RelativePath
-            }).ToList(),
-            //  Colors = pt.Product.Colors.Where(a => a.LanguageCode == "en").Select(c => c.Color).ToList()
-            //  Colors = pt.Product.NewProductColors.Where(p=>p.ProductId==pt.Id).Select(c => c.Color.EnglishColor).ToList()
-            Colors = pt.NewProductColors
-    .Where(c => c.ProductId == pt.Id)
-    .Select(c => new ColorDto
-    {
-        ColorId = c.Color.Id,
-        ColorName = c.Color.EnglishColor
-    })
-    .ToList(),
-
-        });
+                Id = pt.Id,
+                Name = pt.NameEN,
+                ShortDescription = pt.ShortDescriptionEn,
+                Descriptions = (pt.DescriptionsEN ?? string.Empty)
+                    .Split(new[] { "\r\n", "\n", "\r" }, StringSplitOptions.RemoveEmptyEntries)
+                    .ToList(),
+                Category = pt.CategoryImage != null ? pt.CategoryImage.CategoryValue.Replace("-", " ") : null,
+                CateogryValue = pt.CategoryImage != null ? pt.CategoryImage.CategoryValue : null,
+                AverageRate = pt.AverageRate,
+                PageNumber = currentPage,
+                Variants = pt.Variants
+                    .Where(a => a.LanguageCode == "ar")
+                    .Select(v => new ProductVariantDto
+                    {
+                        Id = v.Id,
+                        Type = v.EnglishType,
+                        Size = v.EnglishSize,
+                        Price = v.Price,
+                        PriceBeforeDiscount = v.PriceBeforeDiscount ?? 0
+                    })
+                    .ToList(),
+                Price = pt.Price,
+                PriceAfterDiscount = pt.PriceAfterDiscount,
+                SKU = pt.SKU,
+                IsInWishList = wishlistIds.Contains(pt.Id),
+                Images = pt.Images
+                    .Select(img => new ProductImageDto { Path = img.RelativePath })
+                    .ToList(),
+                Colors = pt.NewProductColors
+                    .Select(c => new ColorDto
+                    {
+                        ColorId = c.Color.Id,
+                        ColorName = c.Color.EnglishColor
+                    })
+                    .ToList()
+            });
 
         return await dtoQuery.ToPagedListAsync(queryParameters.page, queryParameters.pageSize, categoryNameDisplay);
-        //return  await query.Select(pt => new ProductTranslationDto{
-        //        Id = pt.Id,
-        //        ProductId = pt.ProductId,
-        //        Name = pt.Name,
-        //        ShortDescription = pt.Description.Split(new string []
-        //        {
-        //             "\n"
-        //        },StringSplitOptions.RemoveEmptyEntries)[0],
-        //        Descriptions = pt.Description.Split(new[] { "\n", "\r" }, StringSplitOptions.RemoveEmptyEntries).ToList() ,
-        //        Category = pt.Category.Replace("-"," "),
-        //        AverageRate = pt.Product.AverageRate,
-        //        Variants = pt.Product.Variants.Where(a=>a.LanguageCode == "en").ToList(),
-        //        Price = pt.Product.Price,
-        //        PriceAfterDiscount = pt.Product.PriceAfterDiscount,
-        //        SKU = pt.Product.SKU,
-        //    IsInWishList = wishlistIds.Contains(pt.Id),
-        //    Images = pt.Product.Images.Select(img => new ProductImageDto()
-        //        {
-        //            Path = img.RelativePath
-        //        }).ToList(),
-        //        Colors = pt.Product.Colors.Where(a=>a.LanguageCode == "en").Select(c => c.Color).ToList()
-        //    })
-        //    .ToListAsync<ProductTranslationDto>();;
     }
 
 
@@ -636,186 +473,74 @@ public class ProductRepository(WallShopContext ctx)
 
     public async Task<List<ProductENARDto>> GetArabicAndEnglishProductById(QueryParameters queryParameters, string? userId = null)
     {
+        var (query, _) = await BuildFilteredProductQueryAsync(queryParameters);
 
-        //var query = ctx
-        //    .ProductTranslations
-        //    .Include(t => t.Product)
-        //    .ThenInclude(p=>p.NewProductColors)
-        //    .Include(t => t.Product)
-        //    .ThenInclude(p => p.Variants)
-        //    .Include(t => t.Product)
-        //    .ThenInclude(t => t.Images)
-        //    .Include(t => t.Product).ThenInclude(c => c.CategoryImage)
-        //    .AsQueryable();
-        var query = ctx.Products.AsNoTracking().AsQueryable();
-        query = query.Include(c => c.CategoryImage);
-        query = query.Include(c => c.NewProductColors).ThenInclude(c => c.Color);
-        if (!string.IsNullOrEmpty(queryParameters.search))
-        {
-            
-                var translatedProductIds = await ctx.Products
-                    .Where(t => (t.NameEN != null && t.NameEN.Contains(queryParameters.search)) ||
-                                (t.DescriptionsEN != null && t.DescriptionsEN.Contains(queryParameters.search)) ||
-                                (t.Name != null && t.Name.Contains(queryParameters.search)) ||
-                                t.Descriptions.Contains(queryParameters.search))
-                    .Select(t => t.Id)
-                    .ToListAsync();
-                query = query.Where(a => translatedProductIds.Contains(a.Id));
-            
-
-        }
-        string categoryNameDisplay = "";
-        if (queryParameters.LanguageCode == "en")
-            categoryNameDisplay = "All Categories";
-        else
-            categoryNameDisplay = "كل الاقسام";
-        //if (!string.IsNullOrEmpty(queryParameters.category))
-        //{
-        //    var cat = queryParameters.category.ToLower();
-        //    query = query.Where(a => a.Category.ToLower() == cat);
-        //    categoryNameDisplay = queryParameters.category;
-        //}
-        if (!string.IsNullOrEmpty(queryParameters.category))
-        {
-            var cat = queryParameters.category.ToLower();
-            query = query.Where(a => a.CategoryImage.CategoryValue.ToLower() == cat);
-            var category = await ctx.CategoryImages.FirstOrDefaultAsync(c => c.CategoryValue.ToLower() == cat);
-            if (category != null)
+        return await query
+            .AsSplitQuery()
+            .Select(pt => new ProductENARDto
             {
-                categoryNameDisplay = queryParameters.LanguageCode == "en" ? category.CategoryValue.Replace("-", " ") : category.Category.Replace("-", " ");
-
-            }
-            else
-            {
-                categoryNameDisplay = queryParameters.category;
-            }
-        }
-        //int currentPage = queryParameters.page > 0 ? queryParameters.page : 1;
-        var wishlistIds = await GetWishlistIdsAsync(userId, queryParameters.Ids);
-
-        if (queryParameters.id > 0)
-        {
-            query = query.Where(a => a.Id ==queryParameters.id);
-        }
-
-        //if (!string.IsNullOrEmpty(queryParameters.category))
-        //{
-        //    query = query.Where(a => a.Category.ToLower() == queryParameters.category.ToLower());
-        //}
-        
-        //if (queryParameters.page > 0 && queryParameters.pageSize > 0)
-        //{
-        //    var skip = (queryParameters.page - 1) * queryParameters.pageSize;
-        //    query = query.Skip(skip).Take(queryParameters.pageSize);
-        //}
-         
-        
-        query = queryParameters.order.ToLower() switch
-        {
-            "price_asc" => query.OrderBy(a => a.Price),
-            "price_desc" => query.OrderByDescending(a => a.Price),
-            "rating_desc" => query.OrderByDescending(a => a.AverageRate),
-            "rating_asc" => query.OrderBy(a => a.AverageRate),
-			"latest_asc" => query.OrderBy(a => a.Created),
-			"latest_desc" => query.OrderByDescending(a => a.Created),
-			_ => query
-        };
-        var dtoQuery = query.Select(pt => new ProductENARDto
-        {
-            Id = pt.Id,
-           // ProductId = pt.ProductId,
-            nameEn = pt.NameEN,
-            nameAr=pt.Name,
-            fullDescriptionAr=pt.Descriptions,
-            shortDescriptionAr=pt.FullDescription,
-            shortDescriptionEn = pt.ShortDescriptionEn,//.Split(new string[] { "\n" }, StringSplitOptions.RemoveEmptyEntries)[0],
-            fullDescriptionEn = pt.DescriptionsEN,//.Split(new[] { "\n", "\r" }, StringSplitOptions.RemoveEmptyEntries).ToList(),
-           // Category = pt.CategoryImage.CategoryValue.Replace("-", " "),
-           // ArabicCategory=pt.CategoryImage.Category.Replace("-", " "),
-            categoryValue = pt.CategoryImage.CategoryValue,
-           // AverageRate = pt.AverageRate,
-            availableSizes = pt.Variants
-    .Where(v => v.LanguageCode == "ar")
-    .Select(v => new { v.EnglishSize, v.Size })   // DISTINCT هنا
-    .Distinct()
-    .Select(v => new availableSize
-    {
-        Id = Guid.NewGuid().ToString(),
-        sizeEn = v.EnglishSize,
-        sizeAr = v.Size
-    })
-    .ToList(),
-
-            availableTypes = pt.Variants
-    .Where(v => v.LanguageCode == "ar")
-    .Select(v => new { v.EnglishType, v.Type })
-    .Distinct()
-    .Select(v => new availableType
-    {
-        Id = Guid.NewGuid().ToString(),
-        typeEn = v.EnglishType,
-        typeAr = v.Type
-    })
-    .ToList(),
-
-            //PageNumber = currentPage,
-
-            //Variants = pt.Product.Variants.Where(a => a.LanguageCode == "ar").ToList(),
-            Variants = pt.Variants.Where(a => a.LanguageCode == "ar")
-                .Select(v => new ProductVariantENARDto
-                {
-                    Id = v.Id,
-                    ArabicType=v.Type,
-                    ArabicSize=v.Size,
-                    Type = v.EnglishType,
-                    Size = v.EnglishSize,
-                    Price = v.Price,
-                    PriceBeforeDiscount = v.PriceBeforeDiscount ?? 0
-                }).ToList(),
-       
-        Price = pt.Price,
-            PriceAfterDiscount = pt.PriceAfterDiscount,
-            sku = pt.SKU,
-           // IsInWishList = wishlistIds.Contains(pt.Id), 
-            Images = pt.Images.Select(img => new ProductImageWithIdDto()
-            {
-                Id= img.Id,
-                Path = img.RelativePath
-            }).ToList(),
-          //  Colors = pt.Product.Colors.Where(a => a.LanguageCode == "en").Select(c => c.Color).ToList()
-            colors = pt.NewProductColors.Where(p=>p.ProductId==pt.Id).Select(c => new ColorDto0
-            {
-               // Id = c.Color.Id,
-                NameEn = c.Color.EnglishColor,
-                NameAr = c.Color.ColorName
-            }).ToList(),
-           // ArabicColors=pt.NewProductColors.Where(p=>p.ProductId==pt.Id).Select(c => c.Color.ColorName).ToList()
-        }).ToList();
-        return  dtoQuery;
-      //  return await dtoQuery.ToARENListAsync( categoryNameDisplay);
-        //return  await query.Select(pt => new ProductTranslationDto{
-        //        Id = pt.Id,
-        //        ProductId = pt.ProductId,
-        //        Name = pt.Name,
-        //        ShortDescription = pt.Description.Split(new string []
-        //        {
-        //             "\n"
-        //        },StringSplitOptions.RemoveEmptyEntries)[0],
-        //        Descriptions = pt.Description.Split(new[] { "\n", "\r" }, StringSplitOptions.RemoveEmptyEntries).ToList() ,
-        //        Category = pt.Category.Replace("-"," "),
-        //        AverageRate = pt.Product.AverageRate,
-        //        Variants = pt.Product.Variants.Where(a=>a.LanguageCode == "en").ToList(),
-        //        Price = pt.Product.Price,
-        //        PriceAfterDiscount = pt.Product.PriceAfterDiscount,
-        //        SKU = pt.Product.SKU,
-        //    IsInWishList = wishlistIds.Contains(pt.Id),
-        //    Images = pt.Product.Images.Select(img => new ProductImageDto()
-        //        {
-        //            Path = img.RelativePath
-        //        }).ToList(),
-        //        Colors = pt.Product.Colors.Where(a=>a.LanguageCode == "en").Select(c => c.Color).ToList()
-        //    })
-        //    .ToListAsync<ProductTranslationDto>();;
+                Id = pt.Id,
+                nameEn = pt.NameEN,
+                nameAr = pt.Name,
+                fullDescriptionAr = pt.Descriptions,
+                shortDescriptionAr = pt.FullDescription,
+                shortDescriptionEn = pt.ShortDescriptionEn,
+                fullDescriptionEn = pt.DescriptionsEN,
+                categoryValue = pt.CategoryImage != null ? pt.CategoryImage.CategoryValue : null,
+                availableSizes = pt.Variants
+                    .Where(v => v.LanguageCode == "ar")
+                    .Select(v => new { v.EnglishSize, v.Size })
+                    .Distinct()
+                    .Select(v => new availableSize
+                    {
+                        Id = Guid.NewGuid().ToString(),
+                        sizeEn = v.EnglishSize,
+                        sizeAr = v.Size
+                    })
+                    .ToList(),
+                availableTypes = pt.Variants
+                    .Where(v => v.LanguageCode == "ar")
+                    .Select(v => new { v.EnglishType, v.Type })
+                    .Distinct()
+                    .Select(v => new availableType
+                    {
+                        Id = Guid.NewGuid().ToString(),
+                        typeEn = v.EnglishType,
+                        typeAr = v.Type
+                    })
+                    .ToList(),
+                Variants = pt.Variants
+                    .Where(a => a.LanguageCode == "ar")
+                    .Select(v => new ProductVariantENARDto
+                    {
+                        Id = v.Id,
+                        ArabicType = v.Type,
+                        ArabicSize = v.Size,
+                        Type = v.EnglishType,
+                        Size = v.EnglishSize,
+                        Price = v.Price,
+                        PriceBeforeDiscount = v.PriceBeforeDiscount ?? 0
+                    })
+                    .ToList(),
+                Price = pt.Price,
+                PriceAfterDiscount = pt.PriceAfterDiscount,
+                sku = pt.SKU,
+                Images = pt.Images
+                    .Select(img => new ProductImageWithIdDto
+                    {
+                        Id = img.Id,
+                        Path = img.RelativePath
+                    })
+                    .ToList(),
+                colors = pt.NewProductColors
+                    .Select(c => new ColorDto0
+                    {
+                        NameEn = c.Color.EnglishColor,
+                        NameAr = c.Color.ColorName
+                    })
+                    .ToList()
+            })
+            .ToListAsync();
     }
 
     //public async Task<PagedResult<ProductOverviewDto>> GetProductsOverview(QueryParameters queryParameters, string? userId = null)
@@ -879,61 +604,10 @@ public class ProductRepository(WallShopContext ctx)
     //}
     public async Task<PagedResult<ProductOverviewDto>> GetProductsOverview(QueryParameters queryParameters, string? userId = null)
     {
-       
         int currentPage = queryParameters.page > 0 ? queryParameters.page : 1;
-        int pageSize = queryParameters.pageSize;// > 0 ? queryParameters.pageSize : 12;
+        int pageSize = queryParameters.pageSize;
 
-        var query = ctx.Products.AsNoTracking().AsQueryable();
-          query.Include(c => c.CategoryImage);
-        if(queryParameters.search != null)
-        {
-            //if (queryParameters.LanguageCode == "ar")
-            //{
-            //    query = query.Where(a => a.Name.Contains(queryParameters.search) || a.Descriptions.Contains(queryParameters.search));
-            //}
-            //else
-            //{
-                var translatedProductIds = await ctx.Products
-                    .Where(t => t.NameEN.Contains(queryParameters.search) || t.DescriptionsEN.Contains(queryParameters.search)
-                    || t.Name.Contains(queryParameters.search) || t.Descriptions.Contains(queryParameters.search))
-                    .Select(t => t.Id)
-                    .ToListAsync();
-                query = query.Where(a => translatedProductIds.Contains(a.Id));
-            //}
-
-        }
-        string categoryNameDisplay = "";
-        if (queryParameters.LanguageCode == "en")
-            categoryNameDisplay = "All Categories";
-        else
-            categoryNameDisplay = "كل الاقسام";
-        if (!string.IsNullOrEmpty(queryParameters.category))
-        {
-            var cat = queryParameters.category.ToLower();
-            query = query.Where(a => a.CategoryImage.CategoryValue.ToLower() == cat);
-            var category= await ctx.CategoryImages.FirstOrDefaultAsync(c => c.CategoryValue.ToLower() == cat);
-            if (category != null)
-            {
-                categoryNameDisplay = queryParameters.LanguageCode == "en" ? category.CategoryValue.Replace("-", " ") : category.Category.Replace("-", " ");
-
-            }
-            else
-            {
-                categoryNameDisplay = queryParameters.category;
-            }
-        }
-
-        query = (queryParameters.order ?? "").ToLower() switch
-        {
-            "price_asc" => query.OrderBy(a => a.Price),
-            "price_desc" => query.OrderByDescending(a => a.Price),
-            "rating_desc" => query.OrderByDescending(a => a.AverageRate),
-            "rating_asc" => query.OrderBy(a => a.AverageRate),
-            "latest_asc" => query.OrderBy(a => a.Created),
-            "latest_desc" => query.OrderByDescending(a => a.Created),
-            _ => query.OrderBy(a => a.Id) 
-        };
-
+        var (query, categoryNameDisplay) = await BuildFilteredProductQueryAsync(queryParameters, includeIdFilter: false);
         var wishlistIds = await GetWishlistIdsAsync(userId, queryParameters.Ids);
 
         var dtoQuery = query.Select(p => new ProductOverviewDto
@@ -942,175 +616,46 @@ public class ProductRepository(WallShopContext ctx)
             Name = p.Name,
             Price = p.Price,
             PriceAfterDiscount = p.PriceAfterDiscount,
-            CategoryAr = p.CategoryImage.Category.Replace("-", " "),
-            CategoryValue= p.CategoryImage.CategoryValue,
-            PageNumber = currentPage, 
-
-            ImageUrl = p.Images.FirstOrDefault() != null ? p.Images.FirstOrDefault().RelativePath : null,
-
+            CategoryAr = p.CategoryImage != null ? p.CategoryImage.Category.Replace("-", " ") : null,
+            CategoryValue = p.CategoryImage != null ? p.CategoryImage.CategoryValue : null,
+            PageNumber = currentPage,
+            ImageUrl = p.Images.FirstOrDefault() != null ? p.Images.FirstOrDefault()!.RelativePath : null,
             TotalPeopleRating = p.TotalRatePeople,
             AverageRatingPeople = p.AverageRate,
-            IsInWishList = wishlistIds.Contains(p.Id),
+            IsInWishList = wishlistIds.Contains(p.Id)
         });
 
-       
         return await dtoQuery.ToPagedListAsync(currentPage, pageSize, categoryNameDisplay);
     }
-  
+
     public async Task<PagedResult<ProductOverviewForDashboardDto>> GetProductsOverviewForDashboard(QueryParameters queryParameters, string? userId = null)
     {
-       
         int currentPage = queryParameters.page > 0 ? queryParameters.page : 1;
-        int pageSize = queryParameters.pageSize;// > 0 ? queryParameters.pageSize : 12;
+        int pageSize = queryParameters.pageSize;
 
-        var query = ctx.Products.AsNoTracking().AsQueryable();
-        query.Include(c => c.CategoryImage);
-        if(queryParameters.search != null)
-        {
-            //if (queryParameters.LanguageCode == "ar")
-            //{
-            //    query = query.Where(a => a.Name.Contains(queryParameters.search) || a.Descriptions.Contains(queryParameters.search));
-            //}
-            //else
-            //{
-                var translatedProductIds = await ctx.Products
-                    .Where(t => t.NameEN.Contains(queryParameters.search) || t.DescriptionsEN.Contains(queryParameters.search)
-                    || t.Name.Contains(queryParameters.search) || t.Descriptions.Contains(queryParameters.search))
-                    .Select(t => t.Id)
-                    .ToListAsync();
-                query = query.Where(a => translatedProductIds.Contains(a.Id));
-            //}
-
-        }
-        string categoryNameDisplay = "";
-        if (queryParameters.LanguageCode == "en")
-            categoryNameDisplay = "All Categories";
-        else
-            categoryNameDisplay = "كل الاقسام";
-        if (!string.IsNullOrEmpty(queryParameters.category))
-        {
-            var cat = queryParameters.category.ToLower();
-            query = query.Where(a => a.CategoryImage.CategoryValue.ToLower() == cat);
-            var category= await ctx.CategoryImages.FirstOrDefaultAsync(c => c.CategoryValue.ToLower() == cat);
-            if (category != null)
-            {
-                categoryNameDisplay = queryParameters.LanguageCode == "en" ? category.CategoryValue.Replace("-", " ") : category.Category.Replace("-", " ");
-
-            }
-            else
-            {
-                categoryNameDisplay = queryParameters.category;
-            }
-        }
-
-        query = (queryParameters.order ?? "").ToLower() switch
-        {
-            "price_asc" => query.OrderBy(a => a.Price),
-            "price_desc" => query.OrderByDescending(a => a.Price),
-            "rating_desc" => query.OrderByDescending(a => a.AverageRate),
-            "rating_asc" => query.OrderBy(a => a.AverageRate),
-            "latest_asc" => query.OrderBy(a => a.Created),
-            "latest_desc" => query.OrderByDescending(a => a.Created),
-            _ => query.OrderBy(a => a.Id) 
-        };
-
-        var wishlistIds = await GetWishlistIdsAsync(userId, queryParameters.Ids);
+        var (query, categoryNameDisplay) = await BuildFilteredProductQueryAsync(queryParameters, includeIdFilter: false);
 
         var dtoQuery = query.Select(p => new ProductOverviewForDashboardDto
         {
             Id = p.Id,
-            sku=p.SKU,
+            sku = p.SKU,
             Name = p.Name,
             Price = p.Price,
             PriceAfterDiscount = p.PriceAfterDiscount,
-            Category = p.CategoryImage.Category.Replace("-", " "),
-            PageNumber = currentPage, 
-
-            ImageUrl = p.Images.FirstOrDefault() != null ? p.Images.FirstOrDefault().RelativePath : null,
-
-     
+            Category = p.CategoryImage != null ? p.CategoryImage.Category.Replace("-", " ") : null,
+            PageNumber = currentPage,
+            ImageUrl = p.Images.FirstOrDefault() != null ? p.Images.FirstOrDefault()!.RelativePath : null
         });
 
-       
         return await dtoQuery.ToPagedListAsync(currentPage, pageSize, categoryNameDisplay);
     }
-  
-    
+
     public async Task<PagedResult<ProductTranslationOverviewDto>> GetProductsTranslationOverview(QueryParameters queryParameters, string? userId = null)
     {
         int currentPage = queryParameters.page > 0 ? queryParameters.page : 1;
-        int pageSize = queryParameters.pageSize;// > 0 ? queryParameters.pageSize : 12;
+        int pageSize = queryParameters.pageSize;
 
-        //var query = ctx.ProductTranslations.AsQueryable();
-        //query.Include(t => t.Product).ThenInclude(c => c.CategoryImage);
-        var query = ctx.Products.AsNoTracking().AsQueryable();
-        query.Include(c => c.CategoryImage);
-        if (queryParameters.search != null)
-        {
-            //if (queryParameters.LanguageCode == "ar")
-            //{
-            //    query = query.Where(a => a.Name.Contains(queryParameters.search) || a.DescriptionsEN.Contains(queryParameters.search));
-            //}
-            //else
-            //{
-            //    var translatedProductIds = await ctx.ProductTranslations
-            //        .Where(t => t.Name.Contains(queryParameters.search) || t.Description.Contains(queryParameters.search))
-            //        .Select(t => t.ProductId)
-            //        .ToListAsync();
-            //    query = query.Where(a => translatedProductIds.Contains(a.Id));
-            //}
-            //if (queryParameters.LanguageCode == "ar")
-            //{
-            //    query = query.Where(a => a.Name.Contains(queryParameters.search) || a.Descriptions.Contains(queryParameters.search));
-            //}
-            //else
-            //{
-                var translatedProductIds = await ctx.Products
-                    .Where(t => t.NameEN.Contains(queryParameters.search) || t.DescriptionsEN.Contains(queryParameters.search)
-                    || t.Name.Contains(queryParameters.search) || t.Descriptions.Contains(queryParameters.search))
-                    .Select(t => t.Id)
-                    .ToListAsync();
-                query = query.Where(a => translatedProductIds.Contains(a.Id));
-            //}
-        }
-        string categoryNameDisplay = "";
-        if (queryParameters.LanguageCode == "en")
-            categoryNameDisplay = "All Categories";
-        else
-            categoryNameDisplay = "كل الاقسام";
-        //if (!string.IsNullOrEmpty(queryParameters.category))
-        //{
-        //    var cat = queryParameters.category.ToLower();
-        //    query = query.Where(a => a.Category.ToLower() == cat);
-        //    categoryNameDisplay = queryParameters.category;
-        //}
-        if (!string.IsNullOrEmpty(queryParameters.category))
-        {
-            var cat = queryParameters.category.ToLower();
-            query = query.Where(a => a.CategoryImage.CategoryValue.ToLower() == cat);
-           // query = query.Where(a => a.Category.ToLower() == cat);
-            var category = await ctx.CategoryImages.FirstOrDefaultAsync(c => c.CategoryValue.ToLower() == cat);
-            if (category != null)
-            {
-                categoryNameDisplay = queryParameters.LanguageCode == "en" ? category.CategoryValue.Replace("-", " ") : category.Category.Replace("-", " ");
-
-            }
-            else
-            {
-                categoryNameDisplay = queryParameters.category;
-            }
-        }
-        query = (queryParameters.order ?? "").ToLower() switch
-        {
-            "price_asc" => query.OrderBy(a => a.Price),
-            "price_desc" => query.OrderByDescending(a => a.Price),
-            "rating_desc" => query.OrderByDescending(a => a.AverageRate),
-            "rating_asc" => query.OrderBy(a => a.AverageRate),
-            "latest_asc" => query.OrderBy(a => a.Created),  
-            "latest_desc" => query.OrderByDescending(a => a.Created),
-            _ => query.OrderBy(a => a.Id) 
-        };
-
+        var (query, categoryNameDisplay) = await BuildFilteredProductQueryAsync(queryParameters, includeIdFilter: false);
         var wishlistIds = await GetWishlistIdsAsync(userId, queryParameters.Ids);
 
         var dtoQuery = query.Select(p => new ProductTranslationOverviewDto
@@ -1119,12 +664,10 @@ public class ProductRepository(WallShopContext ctx)
             Name = p.NameEN,
             Price = p.Price,
             PriceAfterDiscount = p.PriceAfterDiscount,
-            CategoryEn = p.CategoryImage.CategoryValue.Replace("-", " "),
-            CategoryValue = p.CategoryImage.CategoryValue,
+            CategoryEn = p.CategoryImage != null ? p.CategoryImage.CategoryValue.Replace("-", " ") : null,
+            CategoryValue = p.CategoryImage != null ? p.CategoryImage.CategoryValue : null,
             PageNumber = currentPage,
-
-            ImageUrl = p.Images.FirstOrDefault() != null ? p.Images.FirstOrDefault().RelativePath : null,
-
+            ImageUrl = p.Images.FirstOrDefault() != null ? p.Images.FirstOrDefault()!.RelativePath : null,
             TotalPeopleRating = p.TotalRatePeople,
             AverageRatingPeople = p.AverageRate,
             IsInWishList = wishlistIds.Contains(p.Id)
@@ -1132,95 +675,24 @@ public class ProductRepository(WallShopContext ctx)
 
         return await dtoQuery.ToPagedListAsync(currentPage, pageSize, categoryNameDisplay);
     }
+
     public async Task<PagedResult<ProductTranslationOverviewForDashboardDto>> GetProductsTranslationOverviewForDashboard(QueryParameters queryParameters, string? userId = null)
     {
         int currentPage = queryParameters.page > 0 ? queryParameters.page : 1;
-        int pageSize = queryParameters.pageSize;// > 0 ? queryParameters.pageSize : 12;
+        int pageSize = queryParameters.pageSize;
 
-        //var query = ctx.ProductTranslations.AsQueryable();
-        //query.Include(t => t.Product).ThenInclude(c => c.CategoryImage);
-        var query = ctx.Products.AsNoTracking().AsQueryable();
-        query.Include(c => c.CategoryImage);
-        if (queryParameters.search != null)
-        {
-            //if (queryParameters.LanguageCode == "ar")
-            //{
-            //    query = query.Where(a => a.Name.Contains(queryParameters.search) || a.DescriptionsEN.Contains(queryParameters.search));
-            //}
-            //else
-            //{
-            //    var translatedProductIds = await ctx.Products
-            //        .Where(t => t.NameEN.Contains(queryParameters.search) || t.DescriptionsEN.Contains(queryParameters.search))
-            //        .Select(t => t.Id)
-            //        .ToListAsync();
-            //    query = query.Where(a => translatedProductIds.Contains(a.Id));
-            //}
-            //if (queryParameters.LanguageCode == "ar")
-            //{
-            //    query = query.Where(a => a.Name.Contains(queryParameters.search) || a.Descriptions.Contains(queryParameters.search));
-            //}
-            //else
-            //{
-            var translatedProductIds = await ctx.Products
-                 .Where(t => t.NameEN.Contains(queryParameters.search) || t.DescriptionsEN.Contains(queryParameters.search)
-                 || t.Name.Contains(queryParameters.search) || t.Descriptions.Contains(queryParameters.search))
-                 .Select(t => t.Id)
-                 .ToListAsync();
-            query = query.Where(a => translatedProductIds.Contains(a.Id));
-            //}
-        }
-        string categoryNameDisplay = "";
-        if (queryParameters.LanguageCode == "en")
-            categoryNameDisplay = "All Categories";
-        else
-            categoryNameDisplay = "كل الاقسام";
-        //if (!string.IsNullOrEmpty(queryParameters.category))
-        //{
-        //    var cat = queryParameters.category.ToLower();
-        //    query = query.Where(a => a.Category.ToLower() == cat);
-        //    categoryNameDisplay = queryParameters.category;
-        //}
-        if (!string.IsNullOrEmpty(queryParameters.category))
-        {
-            var cat = queryParameters.category.ToLower();
-            query = query.Where(a => a.CategoryImage.CategoryValue.ToLower() == cat);
-           // query = query.Where(a => a.Category.ToLower() == cat);
-            var category = await ctx.CategoryImages.FirstOrDefaultAsync(c => c.CategoryValue.ToLower() == cat);
-            if (category != null)
-            {
-                categoryNameDisplay = queryParameters.LanguageCode == "en" ? category.CategoryValue.Replace("-", " ") : category.Category.Replace("-", " ");
-
-            }
-            else
-            {
-                categoryNameDisplay = queryParameters.category;
-            }
-        }
-        query = (queryParameters.order ?? "").ToLower() switch
-        {
-            "price_asc" => query.OrderBy(a => a.Price),
-            "price_desc" => query.OrderByDescending(a => a.Price),
-            "rating_desc" => query.OrderByDescending(a => a.AverageRate),
-            "rating_asc" => query.OrderBy(a => a.AverageRate),
-            "latest_asc" => query.OrderBy(a => a.Created),  
-            "latest_desc" => query.OrderByDescending(a => a.Created),
-            _ => query.OrderBy(a => a.Id) 
-        };
-
-        var wishlistIds = await GetWishlistIdsAsync(userId, queryParameters.Ids);
+        var (query, categoryNameDisplay) = await BuildFilteredProductQueryAsync(queryParameters, includeIdFilter: false);
 
         var dtoQuery = query.Select(p => new ProductTranslationOverviewForDashboardDto
         {
             Id = p.Id,
-            sku=p.SKU,
+            sku = p.SKU,
             Name = p.NameEN,
             Price = p.Price,
             PriceAfterDiscount = p.PriceAfterDiscount,
-            Category = p.CategoryImage.CategoryValue.Replace("-", " "),
+            Category = p.CategoryImage != null ? p.CategoryImage.CategoryValue.Replace("-", " ") : null,
             PageNumber = currentPage,
-
-            ImageUrl = p.Images.FirstOrDefault() != null ? p.Images.FirstOrDefault().RelativePath : null,
-
+            ImageUrl = p.Images.FirstOrDefault() != null ? p.Images.FirstOrDefault()!.RelativePath : null
         });
 
         return await dtoQuery.ToPagedListAsync(currentPage, pageSize, categoryNameDisplay);
@@ -1325,6 +797,8 @@ public class ProductRepository(WallShopContext ctx)
         return await ctx.Products
             .AsNoTracking()
             .OrderByDescending(a => a.AverageRate)
+            .ThenByDescending(a => a.TotalRatePeople)
+            .ThenByDescending(a => a.Id)
             .Take(4)
             .Select(BuildOverviewProjection(wishlistIds))
             .ToListAsync();
@@ -1337,6 +811,7 @@ public class ProductRepository(WallShopContext ctx)
         return await ctx.Products
             .AsNoTracking()
             .OrderByDescending(a => a.Created)
+            .ThenByDescending(a => a.Id)
             .Take(4)
             .Select(BuildOverviewProjection(wishlistIds))
             .ToListAsync();
@@ -1349,6 +824,7 @@ public class ProductRepository(WallShopContext ctx)
         return await ctx.Products
             .AsNoTracking()
             .OrderByDescending(a => a.Created)
+            .ThenByDescending(a => a.Id)
             .Take(4)
             .Select(BuildTranslationOverviewProjection(wishlistIds))
             .ToListAsync();
@@ -1361,6 +837,8 @@ public class ProductRepository(WallShopContext ctx)
         return await ctx.Products
             .AsNoTracking()
             .OrderByDescending(a => a.AverageRate)
+            .ThenByDescending(a => a.TotalRatePeople)
+            .ThenByDescending(a => a.Id)
             .Take(4)
             .Select(BuildTranslationOverviewProjection(wishlistIds))
             .ToListAsync();
@@ -1462,7 +940,8 @@ public class ProductRepository(WallShopContext ctx)
     {
         ctx.SaveChanges();
     }
-     public bool UpdateProduct(Product product)
+
+    public bool UpdateProduct(Product product)
     {
         try
         {
@@ -1471,34 +950,80 @@ public class ProductRepository(WallShopContext ctx)
         }
         catch (Exception ex)
         {
+            logger.LogError(ex, "Error updating product {ProductId}.", product.Id);
             return false;
         }
     }
 
+    private static (decimal BasePrice, decimal BasePriceAfterDiscount) ResolveBasePrices(
+        decimal price,
+        decimal priceAfterDiscount,
+        IEnumerable<VariantDto0>? variants)
+    {
+        if (price == 0 && variants != null)
+        {
+            var firstVariant = variants.FirstOrDefault();
+            if (firstVariant != null)
+                return (firstVariant.Price, firstVariant.PriceAfterDiscount);
+        }
+
+        return (price, priceAfterDiscount);
+    }
+
+    private static Variant CreateVariantEntity(int productId, string? sku, VariantDto0 variantDto)
+    {
+        decimal discountRate = 0;
+        if (variantDto.Price > 0)
+        {
+            var discount = variantDto.Price - variantDto.PriceAfterDiscount;
+            discountRate = Math.Round((discount / variantDto.Price) * 100, 2);
+        }
+
+        return new Variant
+        {
+            ProductId = productId,
+            SKU = sku ?? string.Empty,
+            Size = variantDto.Size?.SizeAr ?? string.Empty,
+            EnglishSize = variantDto.Size?.SizeEn ?? string.Empty,
+            Type = variantDto.Type?.TypeAr ?? string.Empty,
+            EnglishType = variantDto.Type?.TypeEn ?? string.Empty,
+            Price = variantDto.PriceAfterDiscount,
+            PriceBeforeDiscount = variantDto.Price,
+            DiscountRate = discountRate,
+            LanguageCode = "ar"
+        };
+    }
 
     public async Task<bool> AddProduct(ProductAddDto0 productDto, List<IFormFile>? images,
- IWebHostEnvironment env, IConfiguration config)
+        IWebHostEnvironment env, IConfiguration config)
     {
+        if (productDto == null || string.IsNullOrWhiteSpace(productDto.CategoryValue))
+            return false;
+
+        var normalizedCategory = productDto.CategoryValue.Trim().ToLowerInvariant();
+        var category = await ctx.CategoryImages
+            .AsNoTracking()
+            .FirstOrDefaultAsync(c => c.CategoryValue != null && c.CategoryValue.ToLower() == normalizedCategory);
+
+        if (category == null)
+            return false;
+
+        if (images != null)
+        {
+            foreach (var file in images)
+            {
+                if (!LocalMediaHelper.IsAllowedExtension(file, LocalMediaHelper.AllowedImageExtensions))
+                    return false;
+            }
+        }
+
+        var savedImageUrls = new List<string>();
         using var transaction = await ctx.Database.BeginTransactionAsync();
         try
         {
-            var category = await ctx.CategoryImages
-                .FirstOrDefaultAsync(c => c.CategoryValue.ToLower() == productDto.CategoryValue.ToLower());
+            var (basePrice, basePriceAfterDiscount) =
+                ResolveBasePrices(productDto.Price, productDto.PriceAfterDiscount, productDto.Variants);
 
-            if (category == null)
-                return false;
-
-            decimal basePrice = productDto.Price;
-            decimal basePriceAfterDiscount = productDto.PriceAfterDiscount;
-
-            if (basePrice == 0 && productDto.Variants != null && productDto.Variants.Any())
-            {
-                var firstVariant = productDto.Variants.First();
-                basePrice = firstVariant.Price; // السعر بعد الخصم كأساس
-                basePriceAfterDiscount = /*firstVariant.Price - */firstVariant.PriceAfterDiscount; // الفرق
-            }
-
-            // 1. إنشاء المنتج الأساسي
             var product = new Product
             {
                 Name = productDto.NameAr,
@@ -1507,7 +1032,6 @@ public class ProductRepository(WallShopContext ctx)
                 DescriptionsEN = productDto.FullDescriptionEn,
                 ShortDescriptionEn = productDto.ShortDescriptionEn,
                 FullDescription = productDto.ShortDescriptionAr,
-                //   FullDescription = productDto.FullDescriptionAr,
                 Price = basePrice,
                 PriceAfterDiscount = basePriceAfterDiscount,
                 SKU = productDto.SKU,
@@ -1523,22 +1047,6 @@ public class ProductRepository(WallShopContext ctx)
             ctx.Products.Add(product);
             await ctx.SaveChangesAsync();
 
-            // 2. إضافة الترجمة
-            //var translation = new ProductTranslation
-            //{
-            //   // Id = product.Id,
-            //    ProductId = product.Id,
-            //    Name = productDto.NameEn,
-            //    Description = productDto.FullDescriptionEn,
-            //    ShortDescriptionEn = productDto.ShortDescriptionEn,
-            //    SKU = product.SKU,
-            //    AverageRate = 0,
-            //    Price = product.Price,
-            //    PriceAfterDiscount = product.PriceAfterDiscount
-            //};
-            //ctx.ProductTranslations.Add(translation);
-
-            // 3. إضافة الألوان
             if (productDto.Colors != null && productDto.Colors.Any())
             {
                 foreach (var color in productDto.Colors)
@@ -1553,58 +1061,21 @@ public class ProductRepository(WallShopContext ctx)
                 }
             }
 
-            // 4. إضافة الـ Variants بالأسعار المختلفة
             if (productDto.Variants != null && productDto.Variants.Any())
             {
                 foreach (var variantDto in productDto.Variants)
                 {
-                    // حساب نسبة الخصم
-                    decimal discountRate = 0;
-                    if (variantDto.Price > 0)
-                    {
-                        var discount = variantDto.Price - variantDto.PriceAfterDiscount;
-                        discountRate = Math.Round((discount / variantDto.Price) * 100, 2);
-                    }
-
-                    // Variant عربي
-                    ctx.Variants.Add(new Variant
-                    {
-                        ProductId = product.Id,
-                        SKU = productDto.SKU,
-                        Size = variantDto.Size.SizeAr,
-
-                        EnglishSize = variantDto.Size.SizeEn,
-                        Type = variantDto.Type.TypeAr,
-                        EnglishType = variantDto.Type.TypeEn,
-                        Price = variantDto.PriceAfterDiscount,  // السعر النهائي
-                        PriceBeforeDiscount = variantDto.Price,  // السعر قبل الخصم
-                        DiscountRate = discountRate,
-                        LanguageCode = "ar"
-                    });
-
-                    //// Variant إنجليزي
-                    //ctx.Variants.Add(new Variant
-                    //{
-                    //    ProductId = product.Id,
-                    //    SKU = productDto.SKU,
-                    //    Size = variantDto.Size.SizeEn,
-                    //    EnglishSize = variantDto.Size.SizeEn,
-                    //    Type = variantDto.Type.TypeEn,
-                    //    EnglishType = variantDto.Type.TypeEn,
-                    //    Price = variantDto.PriceAfterDiscount,  // السعر النهائي
-                    //    PriceBeforeDiscount = variantDto.Price,  // السعر قبل الخصم
-                    //    DiscountRate = discountRate,
-                    //    LanguageCode = "en"
-                    //});
+                    ctx.Variants.Add(CreateVariantEntity(product.Id, productDto.SKU, variantDto));
                 }
             }
 
-            // 5. إضافة الصور
             if (images != null && images.Any())
             {
                 foreach (var file in images)
                 {
-                    var imageUrl = await SaveImageFileOFAdd(file, "products", env, config);
+                    var imageUrl = await LocalMediaHelper.SaveMediaFileAsync(
+                        file, Path.Combine("images", "products"), env, config);
+                    savedImageUrls.Add(imageUrl);
                     ctx.Images.Add(new Image
                     {
                         ProductId = product.Id,
@@ -1621,26 +1092,33 @@ public class ProductRepository(WallShopContext ctx)
         catch (Exception ex)
         {
             await transaction.RollbackAsync();
-            Console.WriteLine($"Error adding product: {ex.InnerException?.Message ?? ex.Message}");
+            foreach (var url in savedImageUrls)
+                LocalMediaHelper.DeleteLocalFile(url, env, config);
+
+            logger.LogError(ex, "Error adding product '{ProductName}'.", productDto.NameEn ?? productDto.NameAr);
             return false;
         }
     }
 
-    // Helper Method
-    private async Task<int> GetOrCreateColorId(string colorEN, string colorAR)
+    private async Task<int> GetOrCreateColorId(string? colorEN, string? colorAR)
     {
+        var en = (colorEN ?? string.Empty).Trim();
+        var ar = (colorAR ?? string.Empty).Trim();
+        var enLower = en.ToLowerInvariant();
+        var arLower = ar.ToLowerInvariant();
+
         var existingColor = await ctx.ColorEntities
             .FirstOrDefaultAsync(c =>
-                (c.EnglishColor != null && c.EnglishColor.ToLower() == colorEN.ToLower()) ||
-                c.ColorName.ToLower() == colorAR.ToLower());
+                (!string.IsNullOrEmpty(enLower) && c.EnglishColor != null && c.EnglishColor.ToLower() == enLower) ||
+                (!string.IsNullOrEmpty(arLower) && c.ColorName != null && c.ColorName.ToLower() == arLower));
 
         if (existingColor != null)
             return existingColor.Id;
 
         var newColor = new Color
         {
-            ColorName = colorAR,
-            EnglishColor = colorEN
+            ColorName = ar,
+            EnglishColor = en
         };
 
         ctx.ColorEntities.Add(newColor);
@@ -1649,32 +1127,37 @@ public class ProductRepository(WallShopContext ctx)
         return newColor.Id;
     }
 
-    private async Task<string> SaveImageFileOFAdd(IFormFile file, string folder, IWebHostEnvironment env, IConfiguration config)
+    public async Task<bool> UpdateProduct(
+        int productId,
+        ProductUpdateDto productDto,
+        List<IFormFile>? newImages,
+        List<int>? deleteImageIds,
+        IWebHostEnvironment env,
+        IConfiguration config)
     {
-        var fileName = Guid.NewGuid().ToString() + Path.GetExtension(file.FileName);
-        var uploadPath = Path.Combine(env.WebRootPath, "images", folder);
+        if (productDto == null || string.IsNullOrWhiteSpace(productDto.CategoryValue))
+            return false;
 
-        if (!Directory.Exists(uploadPath))
-            Directory.CreateDirectory(uploadPath);
-
-        var filePath = Path.Combine(uploadPath, fileName);
-        using (var stream = new FileStream(filePath, FileMode.Create))
+        if (newImages != null)
         {
-            await file.CopyToAsync(stream);
+            foreach (var file in newImages)
+            {
+                if (!LocalMediaHelper.IsAllowedExtension(file, LocalMediaHelper.AllowedImageExtensions))
+                    return false;
+            }
         }
 
-        var baseUrl = config["ImageSettings:BaseUrl"];
-        return $"{baseUrl}/images/{folder}/{fileName}";
-    }
+        var normalizedCategory = productDto.CategoryValue.Trim().ToLowerInvariant();
+        var category = await ctx.CategoryImages
+            .AsNoTracking()
+            .FirstOrDefaultAsync(c => c.CategoryValue != null && c.CategoryValue.ToLower() == normalizedCategory);
 
-    public async Task<bool> UpdateProduct(
-    int productId,
-    ProductUpdateDto productDto,
-    List<IFormFile>? newImages,
-    List<int>? deleteImageIds,
-    IWebHostEnvironment env,
-    IConfiguration config)
-    {
+        if (category == null)
+            return false;
+
+        var savedImageUrls = new List<string>();
+        var imagesToDeleteFromDisk = new List<string>();
+
         using var transaction = await ctx.Database.BeginTransactionAsync();
         try
         {
@@ -1687,39 +1170,25 @@ public class ProductRepository(WallShopContext ctx)
             if (product == null)
                 return false;
 
-            var category = await ctx.CategoryImages
-                .FirstOrDefaultAsync(c => c.CategoryValue.ToLower() == productDto.CategoryValue.ToLower());
+            var (basePrice, basePriceAfterDiscount) =
+                ResolveBasePrices(productDto.Price, productDto.PriceAfterDiscount, productDto.Variants);
 
-            if (category == null)
-                return false;
-
-            decimal basePrice = productDto.Price;
-            decimal basePriceAfterDiscount = productDto.PriceAfterDiscount;
-
-            if (basePrice == 0 && productDto.Variants != null && productDto.Variants.Any())
-            {
-                var firstVariant = productDto.Variants.First();
-                basePrice = firstVariant.Price;
-                basePriceAfterDiscount = /*firstVariant.Price - */firstVariant.PriceAfterDiscount;
-            }
-
-            product.Name = productDto.NameAr?? product.Name;
-            product.NameEN = productDto.NameEn?? product.NameEN;
-            product.Descriptions = productDto.FullDescriptionAr?? product.Descriptions;
-            product.DescriptionsEN = productDto.FullDescriptionEn?? product.DescriptionsEN;
-            product.ShortDescriptionEn = productDto.ShortDescriptionEn?? product.ShortDescriptionEn;
-            product.FullDescription = productDto.ShortDescriptionAr?? product.FullDescription;
-            product.Price = basePrice==0? product.Price : basePrice;
-            product.PriceAfterDiscount = basePriceAfterDiscount==0? product.PriceAfterDiscount : basePriceAfterDiscount;
-            product.SKU = productDto.SKU?? product.SKU;
+            product.Name = productDto.NameAr ?? product.Name;
+            product.NameEN = productDto.NameEn ?? product.NameEN;
+            product.Descriptions = productDto.FullDescriptionAr ?? product.Descriptions;
+            product.DescriptionsEN = productDto.FullDescriptionEn ?? product.DescriptionsEN;
+            product.ShortDescriptionEn = productDto.ShortDescriptionEn ?? product.ShortDescriptionEn;
+            product.FullDescription = productDto.ShortDescriptionAr ?? product.FullDescription;
+            product.Price = basePrice == 0 ? product.Price : basePrice;
+            product.PriceAfterDiscount = basePriceAfterDiscount == 0 ? product.PriceAfterDiscount : basePriceAfterDiscount;
+            product.SKU = productDto.SKU ?? product.SKU;
             product.CategoryFK = category.Id;
             product.LastUpdate = DateTime.UtcNow;
 
-
             if (productDto.Colors != null)
             {
-                var oldColors = product.NewProductColors.ToList();
-                ctx.NewProductColors.RemoveRange(oldColors);
+                if (product.NewProductColors != null && product.NewProductColors.Count > 0)
+                    ctx.NewProductColors.RemoveRange(product.NewProductColors.ToList());
 
                 foreach (var color in productDto.Colors)
                 {
@@ -1735,58 +1204,24 @@ public class ProductRepository(WallShopContext ctx)
 
             if (productDto.Variants != null)
             {
-                var oldVariants = product.Variants.ToList();
-                ctx.Variants.RemoveRange(oldVariants);
+                if (product.Variants != null && product.Variants.Count > 0)
+                    ctx.Variants.RemoveRange(product.Variants.ToList());
 
                 foreach (var variantDto in productDto.Variants)
                 {
-                    decimal discountRate = 0;
-                    if (variantDto.Price > 0)
-                    {
-                        var discount = variantDto.Price - variantDto.PriceAfterDiscount;
-                        discountRate = Math.Round((discount / variantDto.Price) * 100, 2);
-                    }
-
-                    ctx.Variants.Add(new Variant
-                    {
-                        ProductId = product.Id,
-                        SKU = productDto.SKU,
-                        Size = variantDto.Size.SizeAr,
-                        EnglishSize = variantDto.Size.SizeEn,
-                        Type = variantDto.Type.TypeAr,
-                        EnglishType = variantDto.Type.TypeEn,
-                        Price = variantDto.PriceAfterDiscount,
-                        PriceBeforeDiscount = variantDto.Price,
-                        DiscountRate = discountRate,
-                        LanguageCode = "ar"
-                    });
+                    ctx.Variants.Add(CreateVariantEntity(product.Id, product.SKU, variantDto));
                 }
             }
 
-            if (deleteImageIds != null && deleteImageIds.Any())
+            if (deleteImageIds != null && deleteImageIds.Count > 0 && product.Images != null)
             {
-                foreach (var imageId in deleteImageIds)
+                foreach (var imageId in deleteImageIds.Distinct())
                 {
                     var image = product.Images.FirstOrDefault(i => i.Id == imageId);
                     if (image != null)
                     {
-                        if (!string.IsNullOrEmpty(image.RelativePath) && !image.RelativePath.StartsWith("http"))
-                        {
-                            try
-                            {
-                                var fileName = Path.GetFileName(new Uri(image.RelativePath).LocalPath);
-                                var imagePath = Path.Combine(env.WebRootPath, "images", "products", fileName);
-
-                                if (File.Exists(imagePath))
-                                {
-                                    File.Delete(imagePath);
-                                }
-                            }
-                            catch (Exception ex)
-                            {
-                                Console.WriteLine($"Error deleting image: {ex.Message}");
-                            }
-                        }
+                        if (!string.IsNullOrWhiteSpace(image.RelativePath))
+                            imagesToDeleteFromDisk.Add(image.RelativePath);
 
                         ctx.Images.Remove(image);
                     }
@@ -1797,7 +1232,9 @@ public class ProductRepository(WallShopContext ctx)
             {
                 foreach (var file in newImages)
                 {
-                    var imageUrl = await SaveImageFileOFAdd(file, "products", env, config);
+                    var imageUrl = await LocalMediaHelper.SaveMediaFileAsync(
+                        file, Path.Combine("images", "products"), env, config);
+                    savedImageUrls.Add(imageUrl);
                     ctx.Images.Add(new Image
                     {
                         ProductId = product.Id,
@@ -1809,12 +1246,18 @@ public class ProductRepository(WallShopContext ctx)
             await ctx.SaveChangesAsync();
             await transaction.CommitAsync();
 
+            foreach (var oldUrl in imagesToDeleteFromDisk)
+                LocalMediaHelper.DeleteLocalFile(oldUrl, env, config);
+
             return true;
         }
         catch (Exception ex)
         {
             await transaction.RollbackAsync();
-            Console.WriteLine($"Error updating product: {ex.InnerException?.Message ?? ex.Message}");
+            foreach (var url in savedImageUrls)
+                LocalMediaHelper.DeleteLocalFile(url, env, config);
+
+            logger.LogError(ex, "Error updating product {ProductId}.", productId);
             return false;
         }
     }
@@ -2289,7 +1732,10 @@ public class ProductRepository(WallShopContext ctx)
     /// حذف منتج بالكامل (مع جميع البيانات المرتبطة)
     /// </summary>
     /// 
-    public async Task<(bool Success, string Message)> DeleteProduct(int productId, IWebHostEnvironment env)
+    public async Task<(bool Success, string Message)> DeleteProduct(
+        int productId,
+        IWebHostEnvironment env,
+        IConfiguration? config = null)
     {
         using var transaction = await ctx.Database.BeginTransactionAsync();
         try
@@ -2304,55 +1750,38 @@ public class ProductRepository(WallShopContext ctx)
             if (product == null)
                 return (false, "المنتج غير موجود");
 
-            // ✅ حذف الصور من السيرفر
-            if (product.Images != null && product.Images.Any())
-            {
-                foreach (var image in product.Images)
-                {
-                    if (!string.IsNullOrEmpty(image.RelativePath) && !image.RelativePath.StartsWith("http"))
-                    {
-                        try
-                        {
-                            var cleanPath = image.RelativePath.Replace("/", Path.DirectorySeparatorChar.ToString());
-                            var imagePath = Path.Combine(env.WebRootPath, cleanPath);
+            var imageUrls = product.Images?
+                .Select(i => i.RelativePath)
+                .Where(p => !string.IsNullOrWhiteSpace(p))
+                .ToList() ?? new List<string>();
 
-                            var fullPath = Path.GetFullPath(imagePath);
+            if (product.Images != null && product.Images.Count > 0)
+                ctx.Images.RemoveRange(product.Images);
 
-                            if (!fullPath.StartsWith(env.WebRootPath))
-                                continue;
+            if (product.NewProductColors != null && product.NewProductColors.Count > 0)
+                ctx.NewProductColors.RemoveRange(product.NewProductColors);
 
-                            if (File.Exists(fullPath))
-                            {
-                                File.Delete(fullPath);
-                                Console.WriteLine($"Deleted Image: {image.RelativePath}");
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            Console.WriteLine($"Error deleting image: {ex.Message}");
-                        }
-                    }
-                }
-            }
+            if (product.Variants != null && product.Variants.Count > 0)
+                ctx.Variants.RemoveRange(product.Variants);
 
-            // ✅ حذف العلاقات (لو Cascade مش مضمون)
-            ctx.Images.RemoveRange(product.Images);
-            ctx.NewProductColors.RemoveRange(product.NewProductColors);
-            ctx.Variants.RemoveRange(product.Variants);
-            ctx.Reviews.RemoveRange(product.Reviews);
+            if (product.Reviews != null && product.Reviews.Count > 0)
+                ctx.Reviews.RemoveRange(product.Reviews);
 
             ctx.Products.Remove(product);
 
             await ctx.SaveChangesAsync();
             await transaction.CommitAsync();
 
+            foreach (var imageUrl in imageUrls)
+                LocalMediaHelper.DeleteLocalFile(imageUrl, env, config);
+
             return (true, "تم حذف المنتج بنجاح");
         }
         catch (Exception ex)
         {
             await transaction.RollbackAsync();
-            Console.WriteLine($"Error deleting product: {ex.Message}");
-            return (false, $"حدث خطأ أثناء حذف المنتج");
+            logger.LogError(ex, "Error deleting product {ProductId}.", productId);
+            return (false, "حدث خطأ أثناء حذف المنتج");
         }
     }
 
@@ -2413,61 +1842,20 @@ public class ProductRepository(WallShopContext ctx)
     //        return (false, $"حدث خطأ أثناء حذف المنتج: {ex.Message}");
     //    }
     //}
-    private async Task<string> SaveImageFile(IFormFile file, string folder, IWebHostEnvironment env, IConfiguration config)
-    {
-        var fileName = Guid.NewGuid().ToString() + Path.GetExtension(file.FileName);
-        var uploadPath = Path.Combine(env.WebRootPath, "images", folder);
-
-        if (!Directory.Exists(uploadPath))
-            Directory.CreateDirectory(uploadPath);
-
-        var filePath = Path.Combine(uploadPath, fileName);
-        using (var stream = new FileStream(filePath, FileMode.Create))
-        {
-            await file.CopyToAsync(stream);
-        }
-
-        var baseUrl = config["ImageSettings:BaseUrl"];
-        return $"{baseUrl}/images/{folder}/{fileName}";
-    }
-
-
-    public bool DeleteProduct(int id)
-    {
-        try
-        {
-            var product = ctx.Products.Find(id);
-
-            if (product == null)
-                return false;
-
-            ctx.Products.Remove(product);
-
-            return ctx.SaveChanges() > 0;
-        }
-        catch (Exception ex)
-        {
-            return false;
-        }
-    }
-
-   
-    
-    
-    
     public async Task<List<ImageFileResult>> GetImagesByProductIdAsync(int productId, IWebHostEnvironment _env)
     {
-       
         var imageRecords = await ctx.Images
+            .AsNoTracking()
             .Where(a => a.ProductId == productId)
             .ToListAsync();
 
         var results = new List<ImageFileResult>();
 
-        
         foreach (var image in imageRecords)
         {
-            
+            if (string.IsNullOrWhiteSpace(image.RelativePath))
+                continue;
+
             results.Add(new ImageFileResult
             {
                 FullPath = image.RelativePath,
@@ -2476,7 +1864,7 @@ public class ProductRepository(WallShopContext ctx)
             });
         }
 
-        return results; 
+        return results;
     }
 
 

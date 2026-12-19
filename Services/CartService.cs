@@ -1,29 +1,21 @@
-﻿using Microsoft.CodeAnalysis;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Caching.Distributed;
+﻿using Microsoft.EntityFrameworkCore;
 using System.Collections.Concurrent;
-using System.Text.Json;
-using System.Threading.Tasks;
 using WallsShop.Context;
 using WallsShop.DTO;
-using WallsShop.Properties.Entity;
 
 namespace WallsShop.Services;
 
-public class CartService  
-{ 
+public class CartService
+{
     private readonly ConcurrentDictionary<string, CachedCart> _carts = new();
-
     private readonly IServiceProvider _serviceProvider;
- //   private readonly IDistributedCache _cache;
-    public CartService(IServiceProvider serviceProvider)//, IDistributedCache cache
+    private readonly ILogger<CartService> _logger;
+
+    public CartService(IServiceProvider serviceProvider, ILogger<CartService> logger)
     {
         _serviceProvider = serviceProvider;
-        //    _cache = cache;
+        _logger = logger;
     }
-
-
-
 
     private static decimal ResolveUnitPrice(decimal? variantPrice, decimal priceAfterDiscount, decimal price) =>
         variantPrice is > 0
@@ -39,7 +31,7 @@ public class CartService
 
     public async Task AddToCart(string? userId, CartItem item)
     {
-        if (string.IsNullOrEmpty(userId) || item.Quantity <= 0)
+        if (string.IsNullOrEmpty(userId) || item == null || item.Quantity <= 0)
             return;
 
         try
@@ -48,99 +40,138 @@ public class CartService
             var context = scope.ServiceProvider.GetRequiredService<WallShopContext>();
 
             var product = await context.Products
-                .Include(p => p.Variants)
-                .Include(p => p.Images)
-                .Include(p => p.NewProductColors)
-                .ThenInclude(p=>p.Color)
-                .FirstOrDefaultAsync(p => p.Id == item.ProductId);
+                .AsNoTracking()
+                .Where(p => p.Id == item.ProductId)
+                .Select(p => new
+                {
+                    p.Id,
+                    p.Name,
+                    p.Price,
+                    p.PriceAfterDiscount,
+                    ImageUrl = p.Images.Select(i => i.RelativePath).FirstOrDefault(),
+                    Variant = p.Variants
+                        .Where(v => v.Id == item.VariantId)
+                        .Select(v => new
+                        {
+                            v.Id,
+                            v.Size,
+                            v.Type,
+                            v.Price,
+                            v.PriceBeforeDiscount
+                        })
+                        .FirstOrDefault(),
+                    Color = p.NewProductColors
+                        .Where(c => c.ColorId == item.ColorId && c.Color != null)
+                        .Select(c => new
+                        {
+                            c.Color.ColorName,
+                            c.Color.EnglishColor
+                        })
+                        .FirstOrDefault()
+                })
+                .FirstOrDefaultAsync();
 
             if (product == null)
                 return;
 
-            // Try to find variant (optional)
-            var variant = product.Variants?
-                .FirstOrDefault(v => v.Id == item.VariantId);
-
-            // If VariantId is provided but not found → error
-            if (item.VariantId != 0 && variant == null)
+            if (item.VariantId != 0 && product.Variant == null)
                 return;
-               // throw new Exception("Variant does not exist for this product");
 
-            // Fill cart item safely
-            item.ProductName = product.Name;
-            item.ImageUrl = product.Images?.FirstOrDefault()?.RelativePath ?? string.Empty;
-
-            item.UnitPrice = ResolveUnitPrice(variant?.Price, product.PriceAfterDiscount, product.Price);
-            item.OriginalPrice = ResolveOriginalPrice(variant?.PriceBeforeDiscount, variant?.Price, variant != null, product.Price);
-
-            item.Size = variant?.Size ?? string.Empty;
-            item.Type = variant?.Type ?? string.Empty;
-
-            var Colors= product.NewProductColors?.Where(c => c.ColorId == item.ColorId).Select(c => new { c.Color.ColorName, c.Color.EnglishColor }).ToList();
-            
-            item.Color = Colors.Select(c => c.ColorName).FirstOrDefault() ?? item.Color ?? string.Empty;
-            item.EnglishColor = Colors.Select(c => c.EnglishColor).FirstOrDefault() ?? item.EnglishColor ?? string.Empty;
-            // البحث في Cart
             var cachedCart = _carts.GetOrAdd(userId, _ => new CachedCart());
-          
-            var existingItem = cachedCart.Cart.Items
-                .FirstOrDefault(i =>
-                    i.ProductId == item.ProductId &&
-                    i.VariantId == item.VariantId &&
-                      (i.ColorId==item.ColorId));
-          
-            if (existingItem != null)
+            var variant = product.Variant;
+
+            var newItem = new CartItem
             {
-                existingItem.Quantity += item.Quantity;
-            }
-            else
+                ProductId = item.ProductId,
+                VariantId = item.VariantId,
+                ColorId = item.ColorId,
+                Quantity = item.Quantity,
+                ProductName = product.Name ?? string.Empty,
+                ImageUrl = product.ImageUrl ?? string.Empty,
+                UnitPrice = ResolveUnitPrice(variant?.Price, product.PriceAfterDiscount, product.Price),
+                OriginalPrice = ResolveOriginalPrice(variant?.PriceBeforeDiscount, variant?.Price, variant != null, product.Price),
+                Size = variant?.Size ?? string.Empty,
+                Type = variant?.Type ?? string.Empty,
+                Color = product.Color?.ColorName ?? item.Color ?? string.Empty,
+                EnglishColor = product.Color?.EnglishColor ?? item.EnglishColor ?? string.Empty
+            };
+
+            lock (cachedCart)
             {
-                cachedCart.Cart.Items.Add(item);
+                var existingItem = cachedCart.Cart.Items.FirstOrDefault(i =>
+                    i.ProductId == newItem.ProductId &&
+                    i.VariantId == newItem.VariantId &&
+                    i.ColorId == newItem.ColorId);
+
+                if (existingItem != null)
+                {
+                    existingItem.Quantity += newItem.Quantity;
+                }
+                else
+                {
+                    cachedCart.Cart.Items.Add(newItem);
+                }
+
+                cachedCart.CreatedAt = DateTime.UtcNow;
             }
         }
         catch (Exception ex)
         {
-            return; //throw new Exception($"Error adding to cart: {ex.Message}", ex);
+            _logger.LogError(ex, "Error adding product {ProductId} to cart for user {UserId}.", item.ProductId, userId);
         }
     }
 
-
-    public async Task<List<CartItem>> GetCartItems(string? userId, string languageCode="en")
+    public async Task<List<CartItem>> GetCartItems(string? userId, string languageCode = "en")
     {
-        if (!string.IsNullOrEmpty(userId) && _carts.TryGetValue(userId, out var cached))
+        if (string.IsNullOrEmpty(userId) || !_carts.TryGetValue(userId, out var cached))
+            return new List<CartItem>();
+
+        List<CartItem> snapshot;
+        lock (cached)
         {
+            if (cached.Cart.Items.Count == 0)
+                return new List<CartItem>();
 
-         var items = await GetProductImageName(cached.Cart.Items, languageCode);
-            return items;
-
-
+            snapshot = cached.Cart.Items.ToList();
         }
 
-        return new List<CartItem>();
+        return await GetProductImageName(snapshot, languageCode);
     }
-    public async Task<int> GetCartItemsCount(string? userId, string languageCode="en")
+
+    public async Task<int> GetCartItemsCount(string? userId, string languageCode = "en")
     {
-        if (!string.IsNullOrEmpty(userId) && _carts.TryGetValue(userId, out var cached))
+        if (string.IsNullOrEmpty(userId) || !_carts.TryGetValue(userId, out var cached))
+            return 0;
+
+        List<CartItem> snapshot;
+        lock (cached)
         {
+            if (cached.Cart.Items.Count == 0)
+                return 0;
 
-         var items = await GetProductImageNameCount(cached.Cart.Items, languageCode);
-            return items;
-
-
+            snapshot = cached.Cart.Items.ToList();
         }
 
-        return 0;
+        return await GetProductImageNameCount(snapshot, languageCode);
     }
+
     public async Task<List<CartItem>> GetProductImageName(List<CartItem> items, string languageCode)
     {
+        if (items == null || items.Count == 0)
+            return new List<CartItem>();
+
+        var validItems = items.Where(i => i != null && i.Quantity > 0).ToList();
+        if (validItems.Count == 0)
+            return new List<CartItem>();
+
         List<CartItem> returnList = new();
 
         using var scope = _serviceProvider.CreateScope();
         var context = scope.ServiceProvider.GetRequiredService<WallShopContext>();
 
-        bool isArabic = languageCode.Equals("ar", StringComparison.OrdinalIgnoreCase);
+        bool isArabic = string.Equals(languageCode, "ar", StringComparison.OrdinalIgnoreCase);
 
-        var productIds = items.Select(i => i.ProductId).Distinct().ToList();
+        var productIds = validItems.Select(i => i.ProductId).Distinct().ToList();
 
         var products = await context.Products
             .Where(p => productIds.Contains(p.Id))
@@ -151,11 +182,9 @@ public class CartService
                 p.NameEN,
                 p.Price,
                 p.PriceAfterDiscount,
-
                 Image = p.Images
                     .Select(i => i.RelativePath)
                     .FirstOrDefault(),
-
                 Variants = p.Variants.Select(v => new
                 {
                     v.Id,
@@ -166,22 +195,23 @@ public class CartService
                     v.Price,
                     v.PriceBeforeDiscount
                 }).ToList(),
-
-                Colors = p.NewProductColors.Select(c => new
-                {
-                    c.ColorId,
-                    c.Color.ColorName,
-                    c.Color.EnglishColor
-                }).ToList()
+                Colors = p.NewProductColors
+                    .Where(c => c.Color != null)
+                    .Select(c => new
+                    {
+                        c.ColorId,
+                        c.Color.ColorName,
+                        c.Color.EnglishColor
+                    }).ToList()
             })
             .AsNoTracking()
             .ToListAsync();
 
-        foreach (var item in items)
-        {
-            var product = products.FirstOrDefault(p => p.Id == item.ProductId);
+        var productMap = products.ToDictionary(p => p.Id);
 
-            if (product == null)
+        foreach (var item in validItems)
+        {
+            if (!productMap.TryGetValue(item.ProductId, out var product))
                 continue;
 
             var variant = product.Variants.FirstOrDefault(v => v.Id == item.VariantId);
@@ -204,19 +234,13 @@ public class CartService
                 ColorId = item.ColorId,
                 VariantId = item.VariantId,
                 Quantity = item.Quantity,
-
-                ProductName = isArabic ? product.Name : product.NameEN,
-
+                ProductName = isArabic ? (product.Name ?? string.Empty) : (product.NameEN ?? string.Empty),
                 Color = isArabic ? colorAR : colorEN,
                 EnglishColor = colorEN,
-
                 Size = isArabic ? variant?.Size ?? "" : variant?.EnglishSize ?? "",
                 Type = isArabic ? variant?.Type ?? "" : variant?.EnglishType ?? "",
-
                 UnitPrice = ResolveUnitPrice(variant?.Price, product.PriceAfterDiscount, product.Price),
-
                 OriginalPrice = ResolveOriginalPrice(variant?.PriceBeforeDiscount, variant?.Price, variant != null, product.Price),
-
                 ImageUrl = product.Image ?? string.Empty
             };
 
@@ -228,10 +252,17 @@ public class CartService
 
     public async Task<int> GetProductImageNameCount(List<CartItem> items, string languageCode)
     {
+        if (items == null || items.Count == 0)
+            return 0;
+
+        var validItems = items.Where(i => i != null && i.Quantity > 0).ToList();
+        if (validItems.Count == 0)
+            return 0;
+
         using var scope = _serviceProvider.CreateScope();
         var context = scope.ServiceProvider.GetRequiredService<WallShopContext>();
 
-        var productIds = items.Select(i => i.ProductId).Distinct().ToList();
+        var productIds = validItems.Select(i => i.ProductId).Distinct().ToList();
 
         var products = await context.Products
             .Where(p => productIds.Contains(p.Id))
@@ -243,16 +274,16 @@ public class CartService
             .AsNoTracking()
             .ToListAsync();
 
+        var productMap = products.ToDictionary(p => p.Id, p => p.VariantIds);
+
         HashSet<(int ProductId, int VariantId)> uniqueItems = new();
 
-        foreach (var item in items)
+        foreach (var item in validItems)
         {
-            var product = products.FirstOrDefault(p => p.Id == item.ProductId);
-
-            if (product == null)
+            if (!productMap.TryGetValue(item.ProductId, out var variantIds))
                 continue;
 
-            bool existVariant = product.VariantIds.Contains(item.VariantId);
+            bool existVariant = variantIds.Contains(item.VariantId);
 
             if ((existVariant && item.VariantId == 0) || (!existVariant && item.VariantId != 0))
                 continue;
@@ -262,91 +293,97 @@ public class CartService
 
         return uniqueItems.Count;
     }
- 
+
     public void CleanupExpiredCarts()
     {
         var expirationTime = DateTime.UtcNow.AddHours(-48);
-        var expiredKeys = _carts.Where(kvp => kvp.Value.CreatedAt < expirationTime)
-            .Select(kvp => kvp.Key);
+        var expiredKeys = _carts
+            .Where(kvp => kvp.Value.CreatedAt < expirationTime)
+            .Select(kvp => kvp.Key)
+            .ToList();
 
         foreach (var key in expiredKeys)
         {
             _carts.TryRemove(key, out _);
         }
     }
-    // ضيف الدالة دي جوه CartService.cs
+
     public void ClearCart(string? userId)
     {
         if (string.IsNullOrEmpty(userId))
             return;
 
-        // TryRemove بتحذف العنصر من الـ Dictionary بأمان
         _carts.TryRemove(userId, out _);
     }
 
-    // داخل CartService.cs
-
     public async Task<List<CartItem>?> UpdateQuantityAsync(string? userId, int productId, int variantId, int quantity, int colorId, string languageCode)
     {
-      
-        if (!string.IsNullOrEmpty(userId) && _carts.TryGetValue(userId, out var cachedCart))
+        if (string.IsNullOrEmpty(userId) || !_carts.TryGetValue(userId, out var cachedCart))
+            return null;
+
+        List<CartItem> snapshot;
+        lock (cachedCart)
         {
-           
-            var itemToUpdate = cachedCart.Cart.Items
-                .FirstOrDefault(i => i.ProductId == productId &&
-                                     i.VariantId == variantId &&
-                                     i.ColorId == colorId);
+            var itemToUpdate = cachedCart.Cart.Items.FirstOrDefault(i =>
+                i.ProductId == productId &&
+                i.VariantId == variantId &&
+                i.ColorId == colorId);
 
-            if (itemToUpdate != null)
+            if (itemToUpdate == null)
+                return null;
+
+            if (quantity <= 0)
             {
-                if (quantity <= 0)
-                {
-                    cachedCart.Cart.Items.Remove(itemToUpdate);
-                }
-                else
-                {
-                    itemToUpdate.Quantity = quantity;
-                }
-
-                return await GetCartItems(userId, languageCode);
+                cachedCart.Cart.Items.Remove(itemToUpdate);
             }
+            else
+            {
+                itemToUpdate.Quantity = quantity;
+            }
+
+            cachedCart.CreatedAt = DateTime.UtcNow;
+            snapshot = cachedCart.Cart.Items.ToList();
         }
 
-        return null;
+        return snapshot.Count == 0
+            ? new List<CartItem>()
+            : await GetProductImageName(snapshot, languageCode);
     }
-    // داخل CartService.cs
 
     public async Task<List<CartItem>?> RemoveItemAsync(string? userId, int productId, int variantId, int colorId, string languageCode)
     {
-        if (!string.IsNullOrEmpty(userId) && _carts.TryGetValue(userId, out var cachedCart))
+        if (string.IsNullOrEmpty(userId) || !_carts.TryGetValue(userId, out var cachedCart))
+            return null;
+
+        List<CartItem> snapshot;
+        lock (cachedCart)
         {
-            var itemToDelete = cachedCart.Cart.Items
-                .FirstOrDefault(i => i.ProductId == productId &&
-                                     i.VariantId == variantId && i.ColorId == colorId);
-            //i.Color == (color ?? ""));
+            var itemToDelete = cachedCart.Cart.Items.FirstOrDefault(i =>
+                i.ProductId == productId &&
+                i.VariantId == variantId &&
+                i.ColorId == colorId);
 
-            if (itemToDelete != null)
-            {
-                cachedCart.Cart.Items.Remove(itemToDelete);
+            if (itemToDelete == null)
+                return null;
 
-                return await GetCartItems(userId, languageCode);
-            }
+            cachedCart.Cart.Items.Remove(itemToDelete);
+            cachedCart.CreatedAt = DateTime.UtcNow;
+            snapshot = cachedCart.Cart.Items.ToList();
         }
 
-        return null;
+        return snapshot.Count == 0
+            ? new List<CartItem>()
+            : await GetProductImageName(snapshot, languageCode);
     }
 
     public int GetCountOfCartsForSpecificUser(string? userId)
     {
-        if (!string.IsNullOrEmpty(userId) && _carts.TryGetValue(userId, out var cached))
+        if (string.IsNullOrEmpty(userId) || !_carts.TryGetValue(userId, out var cached))
+            return 0;
+
+        lock (cached)
         {
-
-            int CartsCount = cached.Cart.Items.Count;
-            return CartsCount;
-
-
+            return cached.Cart.Items.Count;
         }
-
-        return 0;
     }
 }

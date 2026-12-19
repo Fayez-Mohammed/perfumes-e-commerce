@@ -14,11 +14,10 @@ namespace WallsShop.Controllers.Dashboard;
 
 [ApiController]
 [Route("api/dashboard/[controller]")]
-[Authorize(Roles = "Admin")] 
-[Authorize] 
+[Authorize(Roles = "Admin")]
 public class DashboardOffersController : ControllerBase
 {
-    private const string DefaultFrontendUrl = "https://mariam-perfumes-next-latest.vercel.app";
+    private const string DefaultFrontendUrl = "https://mariam-perfume.runasp.net";
 
     private readonly DashboardOfferRepository _repository;
     private readonly IServiceScopeFactory _scopeFactory;
@@ -192,7 +191,8 @@ public class DashboardOffersController : ControllerBase
         var titleAr = WebUtility.HtmlEncode(dto.TitleAR);
         var descAr = WebUtility.HtmlEncode(dto.DescriptionAR);
         var subject = $"🔥 عرض جديد: {dto.TitleAR}";
-        var shopUrl = _frontendUrl;
+        var shopUrl = WebUtility.HtmlEncode(_frontendUrl);
+        var currentYear = DateTime.UtcNow.Year;
 
         const string commonStyle = @"
         body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f6f6f6; margin: 0; padding: 0; }
@@ -237,7 +237,7 @@ public class DashboardOffersController : ControllerBase
                 </div>
                 <div class='footer'>
                     <p>نتمنى لك تجربة تسوق ممتعة</p>
-                    <p>© {DateTime.Now.Year} Mariam Perfumes. جميع الحقوق محفوظة.</p>
+                    <p>© {currentYear} Mariam Perfumes. جميع الحقوق محفوظة.</p>
                 </div>
             </div>
         </body>
@@ -245,14 +245,15 @@ public class DashboardOffersController : ControllerBase
 
         _ = Task.Run(async () =>
         {
-            using var scope = _scopeFactory.CreateScope();
-            var scopedUserManager = scope.ServiceProvider.GetRequiredService<UserManager<User>>();
-            var scopedEmailService = scope.ServiceProvider.GetRequiredService<IEmailService>();
-            var scopedLogger = scope.ServiceProvider.GetRequiredService<ILogger<DashboardOffersController>>();
-
             try
             {
+                using var scope = _scopeFactory.CreateScope();
+                var scopedUserManager = scope.ServiceProvider.GetRequiredService<UserManager<User>>();
+                var scopedEmailService = scope.ServiceProvider.GetRequiredService<IEmailService>();
+                var scopedLogger = scope.ServiceProvider.GetRequiredService<ILogger<DashboardOffersController>>();
+
                 var usersEmails = await scopedUserManager.Users
+                    .AsNoTracking()
                     .Where(u => u.Email != null && u.EmailConfirmed && !u.IsBlocked)
                     .Select(u => u.Email!)
                     .ToListAsync();
@@ -271,7 +272,7 @@ public class DashboardOffersController : ControllerBase
             }
             catch (Exception ex)
             {
-                scopedLogger.LogError(ex, "Failed to broadcast new offer emails");
+                _logger.LogError(ex, "Failed to broadcast new offer emails");
             }
         });
     }

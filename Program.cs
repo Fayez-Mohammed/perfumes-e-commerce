@@ -67,12 +67,23 @@ builder.Services.AddDbContext<WallShopContext>(options =>
     options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
 
 builder.Services
-    .AddIdentity<User, IdentityRole>()
+    .AddIdentity<User, IdentityRole>(options =>
+    {
+        options.Password.RequireNonAlphanumeric = false;
+        options.Password.RequiredLength = 8;
+        options.Password.RequireDigit = true;
+        options.Password.RequireLowercase = true;
+        options.Password.RequireUppercase = true;
+    })
     .AddEntityFrameworkStores<WallShopContext>()
     .AddDefaultTokenProviders();
 
 // --- ADD THIS SECTION: JWT Configuration ---
-var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(builder.Configuration["TokenKey"]));
+var tokenKey = builder.Configuration["TokenKey"];
+if (string.IsNullOrWhiteSpace(tokenKey))
+    throw new InvalidOperationException("Configuration key 'TokenKey' is missing.");
+
+var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(tokenKey));
 builder.Services.Configure<AuthCookieSettings>(builder.Configuration.GetSection("AuthCookies"));
 var authCookieSettings = builder.Configuration.GetSection("AuthCookies").Get<AuthCookieSettings>() ?? new AuthCookieSettings();
 
@@ -199,7 +210,7 @@ if (allowedOrigins == null || allowedOrigins.Length == 0)
     allowedOrigins =
     [
         "https://mariam-perfumes-next-latest.vercel.app",
-        "http://localhost:3000",
+        "https://mariam-perfume.runasp.net",
         "https://localhost:3000",
         "http://localhost:4200"
     ];
@@ -241,10 +252,8 @@ builder.Services.AddCors(options =>
 //        });
 //});
 
-//////////Swagger\\\\\\\\\\\\\\\\\\\\
-///
+////////// Swagger \\\\\\\\\\
 
-builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(c =>
 {
     c.SwaggerDoc("v1", new Microsoft.OpenApi.Models.OpenApiInfo { Title = "Mariam Perfumes API", Version = "v1" });
@@ -291,18 +300,20 @@ app.UseSwaggerUI(options =>
     options.RoutePrefix = string.Empty;
 }
 );
-//if (app.Environment.IsDevelopment())
-//{
-//    app.UseDeveloperExceptionPage();
-
-    //    app.UseSwagger();
-    //    app.UseSwaggerUI();
-    //}
-//else
-//{
-    app.UseExceptionHandler("/Home/Error");
-    app.UseHsts();
-//}
+app.UseExceptionHandler(errorApp =>
+{
+    errorApp.Run(async context =>
+    {
+        context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+        context.Response.ContentType = "application/json";
+        await context.Response.WriteAsync(JsonSerializer.Serialize(new
+        {
+            status = 500,
+            message = "An unexpected error occurred."
+        }));
+    });
+});
+app.UseHsts();
 
 //app.UseCors("AllowAll");
 app.UseHttpsRedirection();

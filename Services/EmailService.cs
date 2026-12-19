@@ -47,7 +47,8 @@ public class SmtpEmailService : IEmailService
         }
         finally
         {
-            await smtp.DisconnectAsync(true);
+            if (smtp.IsConnected)
+                await smtp.DisconnectAsync(true);
         }
     }
 }

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
@@ -24,7 +25,7 @@ public class PaymobSettings
     public string PublicApiUrl { get; set; } = string.Empty;
 
     /// <summary>رابط صفحة النتيجة في الفرونت. {orderId} بيتستبدل برقم الأوردر.</summary>
-    public string RedirectionUrlTemplate { get; set; } = "https://mariam-perfumes-next-latest.vercel.app/payment-result/{orderId}";
+    public string RedirectionUrlTemplate { get; set; } = "https://mariam-perfume.runasp.net/payment-result/{orderId}";
 }
 
 public static class PaymobMoney
@@ -100,10 +101,17 @@ public class PaymobService : IPaymobService
             throw new PaymobException($"Items total ({itemsTotal}) does not match amount ({r.AmountCents}).");
         }
 
+        var baseUrl = string.IsNullOrWhiteSpace(_settings.BaseUrl)
+            ? "https://accept.paymob.com"
+            : _settings.BaseUrl.TrimEnd('/');
+        var redirectionTemplate = string.IsNullOrWhiteSpace(_settings.RedirectionUrlTemplate)
+            ? "https://mariam-perfume.runasp.net/payment-result/{orderId}"
+            : _settings.RedirectionUrlTemplate;
+
         var keyMode = GetKeyMode(_settings.SecretKey);
-        var endpointUrl = $"{_settings.BaseUrl.TrimEnd('/')}/v1/intention/";
+        var endpointUrl = $"{baseUrl}/v1/intention/";
         var notificationUrl = $"{_settings.PublicApiUrl.TrimEnd('/')}/api/Payments/paymob-webhook";
-        var redirectionUrl = _settings.RedirectionUrlTemplate.Replace("{orderId}", r.OrderId.ToString());
+        var redirectionUrl = redirectionTemplate.Replace("{orderId}", r.OrderId.ToString(CultureInfo.InvariantCulture));
 
         _logger.LogInformation(
             "Creating Paymob intention for order {OrderId}: Reference={Reference}, IntegrationId={IntegrationId}, AmountCents={AmountCents}, Currency={Currency}, KeyMode={KeyMode}, ItemsCount={ItemsCount}, Endpoint={Endpoint}",
@@ -148,11 +156,12 @@ public class PaymobService : IPaymobService
         };
         message.Headers.Authorization = new AuthenticationHeaderValue("Token", _settings.SecretKey);
 
-        HttpResponseMessage response;
+        System.Net.HttpStatusCode statusCode;
         string body;
         try
         {
-            response = await _http.SendAsync(message, ct);
+            using var response = await _http.SendAsync(message, ct);
+            statusCode = response.StatusCode;
             body = await response.Content.ReadAsStringAsync(ct);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
@@ -164,20 +173,20 @@ public class PaymobService : IPaymobService
             throw new PaymobException("Could not reach Paymob.", ex);
         }
 
-        if (!response.IsSuccessStatusCode)
+        if ((int)statusCode < 200 || (int)statusCode >= 300)
         {
             _logger.LogError(
                 "Paymob intention rejected for order {OrderId}: StatusCode={StatusCode}, IntegrationId={IntegrationId}, KeyMode={KeyMode}, AmountCents={AmountCents}, Currency={Currency}, ResponseBody={ResponseBody}",
-                r.OrderId, (int)response.StatusCode, r.IntegrationId, keyMode, r.AmountCents, _settings.Currency, body);
+                r.OrderId, (int)statusCode, r.IntegrationId, keyMode, r.AmountCents, _settings.Currency, body);
 
-            if ((int)response.StatusCode == 404 && body.Contains("Integration ID", StringComparison.OrdinalIgnoreCase))
+            if ((int)statusCode == 404 && body.Contains("Integration ID", StringComparison.OrdinalIgnoreCase))
             {
                 _logger.LogWarning(
                     "Paymob 404 hint for order {OrderId}: IntegrationId {IntegrationId} does not exist or does not match KeyMode={KeyMode} in Paymob Dashboard -> Developers -> Payment Integrations.",
                     r.OrderId, r.IntegrationId, keyMode);
             }
 
-            throw new PaymobException($"Paymob returned {(int)response.StatusCode}: {body}");
+            throw new PaymobException($"Paymob returned {(int)statusCode}: {body}");
         }
 
         try
@@ -193,7 +202,7 @@ public class PaymobService : IPaymobService
             if (root.TryGetProperty("intention_order_id", out var oid) && oid.ValueKind == JsonValueKind.Number)
                 intentionOrderId = oid.GetInt64();
 
-            var url = $"{_settings.BaseUrl.TrimEnd('/')}/unifiedcheckout/" +
+            var url = $"{baseUrl}/unifiedcheckout/" +
                       $"?publicKey={Uri.EscapeDataString(_settings.PublicKey)}" +
                       $"&clientSecret={Uri.EscapeDataString(clientSecret)}";
 

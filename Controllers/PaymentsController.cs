@@ -100,8 +100,11 @@ public class PaymentsController : ControllerBase
 
             // ===== 3) نتأكد إن المبلغ والعملة مطابقين =====
             var expectedCents = PaymobMoney.ToCents(order.TotalAmount);
-            var amountOk = decimal.TryParse(PaymobHmac.ReadValue(obj, "amount_cents"),
-                               NumberStyles.Any, CultureInfo.InvariantCulture, out var paidCents)
+            var amountOk = decimal.TryParse(
+                               PaymobHmac.ReadValue(obj, "amount_cents"),
+                               NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
+                               CultureInfo.InvariantCulture,
+                               out var paidCents)
                            && paidCents == expectedCents;
             var currencyOk = string.Equals(PaymobHmac.ReadValue(obj, "currency"), _settings.Currency, StringComparison.OrdinalIgnoreCase);
 
@@ -193,6 +196,7 @@ public class PaymentsController : ControllerBase
         if (order is > 0)
         {
             localOrderId = await _context.Orders
+                .AsNoTracking()
                 .Where(o => o.PaymobOrderId == order)
                 .Select(o => (int?)o.Id)
                 .FirstOrDefaultAsync(ct);
@@ -201,6 +205,7 @@ public class PaymentsController : ControllerBase
         if (localOrderId == null && id is > 0)
         {
             localOrderId = await _context.Orders
+                .AsNoTracking()
                 .Where(o => o.PaymobTransactionId == id)
                 .Select(o => (int?)o.Id)
                 .FirstOrDefaultAsync(ct);
@@ -209,6 +214,7 @@ public class PaymentsController : ControllerBase
         if (localOrderId == null && !string.IsNullOrWhiteSpace(merchantOrderId))
         {
             localOrderId = await _context.Orders
+                .AsNoTracking()
                 .Where(o => o.PaymentReference == merchantOrderId)
                 .Select(o => (int?)o.Id)
                 .FirstOrDefaultAsync(ct);
@@ -220,8 +226,10 @@ public class PaymentsController : ControllerBase
                 "Paymob response callback: no local order found (Paymob order {PaymobOrderId}, txn {TxnId}, ref {Ref}).",
                 order, id, merchantOrderId);
 
-            var home = new Uri(BuildResultUrl(0));
-            return Redirect(new Uri(home, "/").ToString());
+            var redirectRoot = Uri.TryCreate(BuildResultUrl(0), UriKind.Absolute, out var home)
+                ? new Uri(home, "/").ToString()
+                : "/";
+            return Redirect(redirectRoot);
         }
 
         return Redirect(BuildResultUrl(localOrderId.Value));
@@ -230,7 +238,7 @@ public class PaymentsController : ControllerBase
     private string BuildResultUrl(int orderId)
     {
         var template = string.IsNullOrWhiteSpace(_settings.RedirectionUrlTemplate)
-            ? "https://mariam-perfumes-next-latest.vercel.app/payment-result/{orderId}"
+            ? "https://mariam-perfume.runasp.net/payment-result/{orderId}"
             : _settings.RedirectionUrlTemplate;
 
         return template.Replace("{orderId}", orderId.ToString(CultureInfo.InvariantCulture));
@@ -250,9 +258,10 @@ public class PaymentsController : ControllerBase
     public async Task<IActionResult> GetPaymentStatus(int orderId, CancellationToken ct)
     {
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-        if (userId == null) return Unauthorized();
+        if (string.IsNullOrEmpty(userId)) return Unauthorized();
 
         var order = await _context.Orders
+            .AsNoTracking()
             .Where(o => o.Id == orderId && o.UserId == userId)
             .Select(o => new
             {

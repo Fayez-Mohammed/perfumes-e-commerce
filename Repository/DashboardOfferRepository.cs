@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using WallsShop.Context;
 using WallsShop.DTO.Dashboard;
 using WallsShop.Entity;
+using WallsShop.Helpers;
 
 namespace WallsShop.Repository.Dashboard;
 
@@ -21,12 +22,13 @@ public class DashboardOfferRepository
         _config = config;
     }
 
-
     public async Task<List<DashboardOfferDto>> GetAllOffers()
     {
         var today = DateOnly.FromDateTime(DateTime.Now);
 
-        return await _ctx.Offers.Include(c=> c.CategoryImage) 
+        return await _ctx.Offers
+            .AsNoTracking()
+            .OrderByDescending(o => o.Id)
             .Select(o => new DashboardOfferDto
             {
                 Id = o.Id,
@@ -38,21 +40,29 @@ public class DashboardOfferRepository
                 EndDate = o.EndDate,
                 IsActive = o.IsActive,
                 IsRunning = o.IsActive && o.EndDate >= today,
-                CategoryAR = o.CategoryImage.Category.Replace("-", " ") ?? string.Empty,
-                CategoryEN = o.CategoryImage.CategoryValue.Replace("-", " ") ?? string.Empty,
-                CategoryValue = o.CategoryImage.CategoryValue ?? string.Empty,
+                CategoryAR = o.CategoryImage != null && o.CategoryImage.Category != null
+                    ? o.CategoryImage.Category.Replace("-", " ")
+                    : string.Empty,
+                CategoryEN = o.CategoryImage != null && o.CategoryImage.CategoryValue != null
+                    ? o.CategoryImage.CategoryValue.Replace("-", " ")
+                    : string.Empty,
+                CategoryValue = o.CategoryImage != null
+                    ? (o.CategoryImage.CategoryValue ?? string.Empty)
+                    : string.Empty,
                 ImageUrl = o.ImageUrl
             })
-            .OrderByDescending(o => o.Id)
             .ToListAsync();
     }
 
-  
     public async Task<DashboardOfferDto?> GetOfferById(int id)
     {
+        if (id <= 0)
+            return null;
+
         var today = DateOnly.FromDateTime(DateTime.Now);
 
-        return await _ctx.Offers.Include(c => c.CategoryImage)
+        return await _ctx.Offers
+            .AsNoTracking()
             .Where(o => o.Id == id)
             .Select(o => new DashboardOfferDto
             {
@@ -65,25 +75,51 @@ public class DashboardOfferRepository
                 EndDate = o.EndDate,
                 IsActive = o.IsActive,
                 IsRunning = o.IsActive && o.EndDate >= today,
-                CategoryAR = o.CategoryImage.Category.Replace("-", " ") ?? string.Empty,
-                CategoryEN = o.CategoryImage.CategoryValue.Replace("-", " ") ?? string.Empty,
-                CategoryValue = o.CategoryImage.CategoryValue ?? string.Empty,
+                CategoryAR = o.CategoryImage != null && o.CategoryImage.Category != null
+                    ? o.CategoryImage.Category.Replace("-", " ")
+                    : string.Empty,
+                CategoryEN = o.CategoryImage != null && o.CategoryImage.CategoryValue != null
+                    ? o.CategoryImage.CategoryValue.Replace("-", " ")
+                    : string.Empty,
+                CategoryValue = o.CategoryImage != null
+                    ? (o.CategoryImage.CategoryValue ?? string.Empty)
+                    : string.Empty,
                 ImageUrl = o.ImageUrl
             })
             .FirstOrDefaultAsync();
     }
 
-
     public async Task<(bool Success, string? Message, int? OfferId)> CreateOffer(CreateUpdateOfferDto dto)
     {
+        var hasImageFile = dto.ImageFile is { Length: > 0 };
+        var hasImageLink = !string.IsNullOrWhiteSpace(dto.ImageUrlLink);
+
+        if (hasImageFile && !LocalMediaHelper.IsAllowedExtension(dto.ImageFile, LocalMediaHelper.AllowedImageExtensions))
+            return (false, "صيغة الصورة غير مدعومة", null);
+
+        string? savedImageUrl = null;
+
         try
         {
-            CategoryImage? Category = null;
-            if (!string.IsNullOrEmpty(dto.CategoryValue))
+            CategoryImage? category = null;
+            if (!string.IsNullOrWhiteSpace(dto.CategoryValue))
             {
-                Category = await _ctx.CategoryImages
-                    .FirstOrDefaultAsync(c => c.CategoryValue == dto.CategoryValue.Replace(" ", "-"));
+                var normalizedCategory = dto.CategoryValue.Trim().Replace(" ", "-").ToLowerInvariant();
+                category = await _ctx.CategoryImages
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(c => c.CategoryValue != null && c.CategoryValue.ToLower() == normalizedCategory);
             }
+
+            if (hasImageFile)
+            {
+                savedImageUrl = await LocalMediaHelper.SaveMediaFileAsync(
+                    dto.ImageFile!, Path.Combine("images", "offers"), _env, _config);
+            }
+            else if (hasImageLink)
+            {
+                savedImageUrl = dto.ImageUrlLink!.Trim();
+            }
+
             var offer = new Offer
             {
                 ArabicName = dto.TitleAR,
@@ -93,19 +129,9 @@ public class DashboardOfferRepository
                 StartDate = dto.StartDate,
                 EndDate = dto.EndDate,
                 IsActive = dto.IsActive,
-                CategoryFK= Category != null ? Category.Id : null,
-                //CateogryValue = dto.CategoryValue
+                CategoryFK = category?.Id,
+                ImageUrl = savedImageUrl
             };
-
-            if (dto.ImageFile != null)
-            {
-                var imageUrl = await SaveImageFile(dto.ImageFile, "offers");
-                offer.ImageUrl = imageUrl;
-            }
-            else if (!string.IsNullOrEmpty(dto.ImageUrlLink))
-            {
-                offer.ImageUrl = dto.ImageUrlLink;
-            }
 
             _ctx.Offers.Add(offer);
             await _ctx.SaveChangesAsync();
@@ -114,22 +140,40 @@ public class DashboardOfferRepository
         }
         catch (Exception ex)
         {
+            if (hasImageFile && savedImageUrl != null)
+                LocalMediaHelper.DeleteLocalFile(savedImageUrl, _env, _config);
+
             return (false, $"خطأ في إنشاء العرض: {ex.Message}", null);
         }
     }
 
-
-    public async Task<(bool Success, string? Message,int? OfferId)> UpdateOffer(int id, CreateUpdateOfferDto dto)
+    public async Task<(bool Success, string? Message, int? OfferId)> UpdateOffer(int id, CreateUpdateOfferDto dto)
     {
+        var hasImageFile = dto.ImageFile is { Length: > 0 };
+        var hasImageLink = !string.IsNullOrWhiteSpace(dto.ImageUrlLink);
+
+        if (hasImageFile && !LocalMediaHelper.IsAllowedExtension(dto.ImageFile, LocalMediaHelper.AllowedImageExtensions))
+            return (false, "صيغة الصورة غير مدعومة", 0);
+
+        string? newSavedImageUrl = null;
+
         try
         {
-            CategoryImage? Category = null;
-            if (!string.IsNullOrEmpty(dto.CategoryValue))
-                Category = await _ctx.CategoryImages
-                .FirstOrDefaultAsync(c => c.CategoryValue == dto.CategoryValue.Replace(" ", "-"));
             var offer = await _ctx.Offers.FindAsync(id);
             if (offer == null)
-                return (false, "العرض غير موجود",0);
+                return (false, "العرض غير موجود", 0);
+
+            CategoryImage? category = null;
+            if (!string.IsNullOrWhiteSpace(dto.CategoryValue))
+            {
+                var normalizedCategory = dto.CategoryValue.Trim().Replace(" ", "-").ToLowerInvariant();
+                category = await _ctx.CategoryImages
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(c => c.CategoryValue != null && c.CategoryValue.ToLower() == normalizedCategory);
+            }
+
+            var oldImageUrl = offer.ImageUrl;
+            var replaceImage = hasImageFile || hasImageLink;
 
             offer.ArabicName = dto.TitleAR;
             offer.Name = dto.TitleEN;
@@ -138,40 +182,36 @@ public class DashboardOfferRepository
             offer.StartDate = dto.StartDate;
             offer.EndDate = dto.EndDate;
             offer.IsActive = dto.IsActive;
-            offer.CategoryFK = Category != null ? Category.Id : null;
+            offer.CategoryFK = category?.Id;
 
-            if (dto.ImageFile != null)
+            if (hasImageFile)
             {
-                if (!string.IsNullOrEmpty(offer.ImageUrl) && !offer.ImageUrl.StartsWith("http"))
-                {
-                    DeleteImageFile(offer.ImageUrl);
-                }
-
-                var imageUrl = await SaveImageFile(dto.ImageFile, "offers");
-                offer.ImageUrl = imageUrl;
+                newSavedImageUrl = await LocalMediaHelper.SaveMediaFileAsync(
+                    dto.ImageFile!, Path.Combine("images", "offers"), _env, _config);
+                offer.ImageUrl = newSavedImageUrl;
             }
-            else if (!string.IsNullOrEmpty(dto.ImageUrlLink))
+            else if (hasImageLink)
             {
-                if (!string.IsNullOrEmpty(offer.ImageUrl) && !offer.ImageUrl.StartsWith("http"))
-                {
-                    DeleteImageFile(offer.ImageUrl);
-                }
-
-                offer.ImageUrl = dto.ImageUrlLink;
+                offer.ImageUrl = dto.ImageUrlLink!.Trim();
             }
 
             _ctx.Offers.Update(offer);
             await _ctx.SaveChangesAsync();
 
+            if (replaceImage)
+                LocalMediaHelper.DeleteLocalFile(oldImageUrl, _env, _config);
+
             return (true, "تم تحديث العرض بنجاح", offer.Id);
         }
         catch (Exception ex)
         {
+            if (newSavedImageUrl != null)
+                LocalMediaHelper.DeleteLocalFile(newSavedImageUrl, _env, _config);
+
             return (false, $"خطأ في تحديث العرض: {ex.Message}", 0);
         }
     }
 
- 
     public async Task<(bool Success, string? Message)> DeleteOffer(int id)
     {
         try
@@ -180,13 +220,12 @@ public class DashboardOfferRepository
             if (offer == null)
                 return (false, "العرض غير موجود");
 
-            if (!string.IsNullOrEmpty(offer.ImageUrl) && !offer.ImageUrl.StartsWith("http"))
-            {
-                DeleteImageFile(offer.ImageUrl);
-            }
+            var oldImageUrl = offer.ImageUrl;
 
             _ctx.Offers.Remove(offer);
             await _ctx.SaveChangesAsync();
+
+            LocalMediaHelper.DeleteLocalFile(oldImageUrl, _env, _config);
 
             return (true, "تم حذف العرض بنجاح");
         }
@@ -196,53 +235,13 @@ public class DashboardOfferRepository
         }
     }
 
-    #region Helper Methods
-
-    private async Task<string> SaveImageFile(IFormFile file, string folder)
-    {
-        var fileName = Guid.NewGuid().ToString() + Path.GetExtension(file.FileName);
-        var uploadPath = Path.Combine(_env.WebRootPath, "images", folder);
-
-        if (!Directory.Exists(uploadPath))
-            Directory.CreateDirectory(uploadPath);
-
-        var filePath = Path.Combine(uploadPath, fileName);
-        using (var stream = new FileStream(filePath, FileMode.Create))
-        {
-            await file.CopyToAsync(stream);
-        }
-
-        var baseUrl = _config["ImageSettings:BaseUrl"];
-        return $"{baseUrl}/images/{folder}/{fileName}";
-    }
-
-
-    private void DeleteImageFile(string imageUrl)
-    {
-        try
-        {
-            var uri = new Uri(imageUrl);
-            var relativePath = uri.AbsolutePath.TrimStart('/');
-            var imagePath = Path.Combine(_env.WebRootPath, relativePath);
-
-            if (File.Exists(imagePath))
-                File.Delete(imagePath);
-        }
-        catch
-        {
-        }
-    }
-
     internal async Task<int> GetTotalOffersCount()
     {
-        
         return await _ctx.Offers.CountAsync();
     }
 
     public async Task<List<Offer>> GetAllOffersAsync()
     {
-      return  await _ctx.Offers.ToListAsync();
+        return await _ctx.Offers.AsNoTracking().ToListAsync();
     }
-
-    #endregion
 }

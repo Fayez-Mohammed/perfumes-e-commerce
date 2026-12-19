@@ -8,10 +8,9 @@ using WallsShop.Context;
 namespace WallsShop.Controllers;
 
 [ApiController]
-public class SitemapController(WallShopContext ctx) : ControllerBase
+public class SitemapController(WallShopContext ctx, IConfiguration configuration) : ControllerBase
 {
-    // رابط الواجهة الأمامية (Angular)
-    private readonly string _frontendUrl = "https://mariam-perfumes-next-latest.vercel.app";
+    private readonly string _frontendUrl = (configuration["FrontendSettings:BaseUrl"] ?? "https://mariam-perfume.runasp.net").Trim().TrimEnd('/');
 
     /// <summary>
     /// Generates the XML sitemap containing the frontend base pages and product pages with hreflang alternates.
@@ -69,8 +68,9 @@ public class SitemapController(WallShopContext ctx) : ControllerBase
         }
 
         var products = await ctx.Products
-            .Select(p => new { p.Id, p.LastUpdate })
             .AsNoTracking()
+            .OrderBy(p => p.Id)
+            .Select(p => new { p.Id, p.LastUpdate })
             .ToListAsync();
 
         foreach (var product in products)

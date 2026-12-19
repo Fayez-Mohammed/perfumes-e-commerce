@@ -6,8 +6,17 @@ namespace WallsShop.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-public class ProductController(ProductRepository products , IWebHostEnvironment env) : ControllerBase
-{    
+public class ProductController(ProductRepository products) : ControllerBase
+{
+    private string? GetAuthenticatedUserId() =>
+        User.Identity is { IsAuthenticated: true }
+            ? User.FindFirst(ClaimTypes.NameIdentifier)?.Value
+            : null;
+
+    private static bool IsArabicOrDefault(string? languageCode) =>
+        string.IsNullOrEmpty(languageCode) ||
+        string.Equals(languageCode.Trim(), "ar", StringComparison.OrdinalIgnoreCase);
+
      /// <summary>
      /// Gets a single product by its identifier, localized according to the requested language. When the user is authenticated, user-specific data (such as wishlist state) is included.
      /// </summary>
@@ -18,20 +27,15 @@ public class ProductController(ProductRepository products , IWebHostEnvironment 
      public async Task<IActionResult> GetProductById
           ([FromQuery] QueryParameters queryParameters)
      {
-        string? userId = null;
-        if(User.Identity != null && User.Identity.IsAuthenticated)
+        var userId = GetAuthenticatedUserId();
+        if (IsArabicOrDefault(queryParameters.LanguageCode))
         {
-            userId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+            var list = await products.GetArabicProductById(queryParameters, userId);
+            return Ok(new { Response = list });
         }
-          if (queryParameters.LanguageCode == "ar" || string.IsNullOrEmpty(queryParameters.LanguageCode))
-          {
-               var list = await products.GetArabicProductById(queryParameters,userId);
 
-               return Ok(new { Response = list });
-          }
-          var list1 = await products.GetEnglishProductById(queryParameters,userId);
-          
-          return Ok(new {Response =list1});
+        var list1 = await products.GetEnglishProductById(queryParameters, userId);
+        return Ok(new { Response = list1 });
      }
      
      /// <summary>
@@ -44,20 +48,15 @@ public class ProductController(ProductRepository products , IWebHostEnvironment 
      public async Task<IActionResult> GetProducts
           ([FromQuery] QueryParameters queryParameters)
     {
-        string? userId = null;
-        if (User.Identity != null && User.Identity.IsAuthenticated)
+        var userId = GetAuthenticatedUserId();
+        if (IsArabicOrDefault(queryParameters.LanguageCode))
         {
-            userId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+            var list = await products.GetProductsOverview(queryParameters, userId);
+            return Ok(new { Response = list });
         }
-        if (queryParameters.LanguageCode == "ar" || string.IsNullOrEmpty(queryParameters.LanguageCode))
-          {
-               var list = await products.GetProductsOverview(queryParameters,userId);
 
-               return Ok(new { Response = list });
-          }
-          var list1 = await products.GetProductsTranslationOverview(queryParameters,userId);
-
-          return Ok(new {Response =list1});
+        var list1 = await products.GetProductsTranslationOverview(queryParameters, userId);
+        return Ok(new { Response = list1 });
      }
      
      /// <summary>
@@ -70,25 +69,15 @@ public class ProductController(ProductRepository products , IWebHostEnvironment 
      public async Task<IActionResult> GetRelatedProducts
           ([FromQuery] QueryParameters queryParameters)
     {
-        string? userId = null;
-        if (User.Identity != null && User.Identity.IsAuthenticated)
+        var userId = GetAuthenticatedUserId();
+        if (IsArabicOrDefault(queryParameters.LanguageCode))
         {
-            userId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+            var list = await products.GetProductsByCategory(queryParameters, queryParameters.id, userId);
+            return Ok(new { Response = list });
         }
-        if (queryParameters.LanguageCode == "ar" || string.IsNullOrEmpty(queryParameters.LanguageCode))
-          {
 
-               var list = await products.GetProductsByCategory(queryParameters, queryParameters.id, userId);
-
-              // list = list.Where(p => p.Id != id).ToList();
-
-               return Ok(new { Response = list });
-          }
-          var list1 = await products.GetProductTranslationsByCategory(queryParameters, queryParameters.id, userId);
-          
-        //  list1 = list1.Where(p => p.Id != id).ToList();
-          
-          return Ok(new {Response =list1});
+        var list1 = await products.GetProductTranslationsByCategory(queryParameters, queryParameters.id, userId);
+        return Ok(new { Response = list1 });
      }
      
      /// <summary>
@@ -101,21 +90,15 @@ public class ProductController(ProductRepository products , IWebHostEnvironment 
      public async Task<IActionResult> GetTopRecentProducts
           ([FromQuery] QueryParameters queryParameters)
     {
-        string? userId = null;
-        if (User.Identity != null && User.Identity.IsAuthenticated)
+        var userId = GetAuthenticatedUserId();
+        if (IsArabicOrDefault(queryParameters.LanguageCode))
         {
-            userId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+            var list = await products.GetTop4RecentProducts(queryParameters, userId);
+            return Ok(new { Response = list });
         }
-        if (queryParameters.LanguageCode == "ar" || string.IsNullOrEmpty(queryParameters.LanguageCode))
-          {
 
-               var list = await products.GetTop4RecentProducts(queryParameters,userId);
-
-               return Ok(new { Response = list });
-          }
-          var list1 = await products.GetTop4RecentProductTranslations(queryParameters,userId);
-
-          return Ok(new {Response =list1});
+        var list1 = await products.GetTop4RecentProductTranslations(queryParameters, userId);
+        return Ok(new { Response = list1 });
      }
 
      /// <summary>
@@ -128,21 +111,15 @@ public class ProductController(ProductRepository products , IWebHostEnvironment 
      public async Task<IActionResult> GetTopRatedProducts
           ([FromQuery] QueryParameters queryParameters)
     {
-        string? userId = null;
-        if (User.Identity != null && User.Identity.IsAuthenticated)
+        var userId = GetAuthenticatedUserId();
+        if (IsArabicOrDefault(queryParameters.LanguageCode))
         {
-            userId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+            var list = await products.GetTop4RatedProducts(queryParameters, userId);
+            return Ok(new { Response = list });
         }
-        if (queryParameters.LanguageCode == "ar" || string.IsNullOrEmpty(queryParameters.LanguageCode))
-          {
 
-               var list = await products.GetTop4RatedProducts(queryParameters,userId);
-
-               return Ok(new { Response = list });
-          }
-          var list1 = await  products.GetTop4RatedProductTranslations(queryParameters,userId);
-          
-          return Ok(new {Response =list1});
+        var list1 = await products.GetTop4RatedProductTranslations(queryParameters, userId);
+        return Ok(new { Response = list1 });
      }
 
     //[HttpPut("UpdateProductById")]

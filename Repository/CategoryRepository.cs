@@ -1,21 +1,25 @@
 ﻿using Microsoft.EntityFrameworkCore;
 using WallsShop.Context;
 using WallsShop.DTO;
-using WallsShop.Entity;
 
 namespace WallsShop.Repository;
 
 public class CategoryRepository(WallShopContext ctx)
 {
-    public async Task<List<CategoryResponseDto>> GetCategories (string languageCode)
+    public async Task<List<CategoryResponseDto>> GetCategories(string? languageCode)
     {
-        return await ctx.CategoryImages.Select(a=> new CategoryResponseDto()
+        var isEnglish = string.Equals(languageCode?.Trim(), "en", StringComparison.OrdinalIgnoreCase);
+
+        return await ctx.CategoryImages
+            .AsNoTracking()
+            .Select(a => new CategoryResponseDto()
             {
-                Category = languageCode == "en" ? a.CategoryValue.Replace("-"," ") : a.Category.Replace("-"," "),
+                Category = isEnglish
+                    ? (a.CategoryValue ?? string.Empty).Replace("-", " ")
+                    : (a.Category ?? string.Empty).Replace("-", " "),
                 CategoryValue = a.CategoryValue,
                 CategoryImage = a.Image
-            }
-        ).ToListAsync();
+            })
+            .ToListAsync();
     }
-   
 }

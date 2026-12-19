@@ -1,52 +1,68 @@
-﻿
-using Microsoft.AspNetCore.SignalR;
+﻿using Microsoft.AspNetCore.SignalR;
 using System.Collections.Concurrent;
-using System.Text.RegularExpressions;
 
-public class ProductViewTracker 
+public class ProductViewTracker
 {
     private readonly ConcurrentDictionary<int, HashSet<string>> _views = new();
     private readonly ConcurrentDictionary<string, int> _connections = new();
+    private readonly object _sync = new();
 
-    public int AddViewer(int productId, string connectionId)
+    public (int? PreviousProductId, int PreviousCount, int CurrentCount) AddViewer(int productId, string connectionId)
     {
-        var viewers = _views.GetOrAdd(productId, _ => new HashSet<string>());
-
-        lock (viewers)
+        lock (_sync)
         {
-            viewers.Add(connectionId);
-        }
+            int? previousProductId = null;
+            int previousCount = 0;
 
-        _connections[connectionId] = productId;
-        return viewers.Count;
+            if (_connections.TryGetValue(connectionId, out var existingProductId) && existingProductId != productId)
+            {
+                previousProductId = existingProductId;
+                previousCount = RemoveConnectionFromProductLocked(existingProductId, connectionId);
+            }
+
+            var viewers = _views.GetOrAdd(productId, _ => new HashSet<string>());
+            viewers.Add(connectionId);
+            _connections[connectionId] = productId;
+
+            return (previousProductId, previousCount, viewers.Count);
+        }
     }
 
-    public int RemoveViewer(string connectionId)
+    public (int ProductId, int Count)? RemoveViewer(string connectionId)
     {
-        if (!_connections.TryRemove(connectionId, out var productId))
-            return 0;
-
-        if (!_views.TryGetValue(productId, out var viewers))
-            return 0;
-
-        lock (viewers)
+        lock (_sync)
         {
-            viewers.Remove(connectionId);
-            return viewers.Count;
+            if (!_connections.TryRemove(connectionId, out var productId))
+                return null;
+
+            var count = RemoveConnectionFromProductLocked(productId, connectionId);
+            return (productId, count);
         }
     }
 
     public int GetViewers(int productId)
     {
-        return _views.TryGetValue(productId, out var viewers)
-            ? viewers.Count
-            : 0;
+        lock (_sync)
+        {
+            return _views.TryGetValue(productId, out var viewers)
+                ? viewers.Count
+                : 0;
+        }
+    }
+
+    private int RemoveConnectionFromProductLocked(int productId, string connectionId)
+    {
+        if (!_views.TryGetValue(productId, out var viewers))
+            return 0;
+
+        viewers.Remove(connectionId);
+        var count = viewers.Count;
+        if (count == 0)
+            _views.TryRemove(productId, out _);
+
+        return count;
     }
 }
-
-
-
-
 
 public class ProductViewHub : Hub
 {
@@ -59,91 +75,30 @@ public class ProductViewHub : Hub
 
     public async Task JoinProduct(int productId)
     {
-        await Groups.AddToGroupAsync(Context.ConnectionId, $"product-{productId}");
+        var (previousProductId, previousCount, currentCount) = _tracker.AddViewer(productId, Context.ConnectionId);
 
-        var count = _tracker.AddViewer(productId, Context.ConnectionId);
+        if (previousProductId.HasValue)
+        {
+            var previousGroup = $"product-{previousProductId.Value}";
+            await Groups.RemoveFromGroupAsync(Context.ConnectionId, previousGroup);
+            await Clients.Group(previousGroup).SendAsync("ViewersUpdated", previousCount);
+        }
 
-        await Clients.Group($"product-{productId}")
-            .SendAsync("ViewersUpdated", count);
+        var currentGroup = $"product-{productId}";
+        await Groups.AddToGroupAsync(Context.ConnectionId, currentGroup);
+        await Clients.Group(currentGroup).SendAsync("ViewersUpdated", currentCount);
     }
 
     public override async Task OnDisconnectedAsync(Exception? exception)
     {
-        var count = _tracker.RemoveViewer(Context.ConnectionId);
-
-        if (count >= 0)
+        var removed = _tracker.RemoveViewer(Context.ConnectionId);
+        if (removed.HasValue)
         {
-            await Clients.All.SendAsync("ViewersUpdated", count);
+            await Groups.RemoveFromGroupAsync(Context.ConnectionId, $"product-{removed.Value.ProductId}");
+            await Clients.Group($"product-{removed.Value.ProductId}")
+                .SendAsync("ViewersUpdated", removed.Value.Count);
         }
 
         await base.OnDisconnectedAsync(exception);
     }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-//using Microsoft.AspNetCore.SignalR;
-//using WallsShop.Properties.Entity;
-
-//namespace WallsShop.Hubs;
-
-//using Microsoft.AspNetCore.SignalR;
-//using System.Security.Claims;
-
-//public class OrdersHub : Hub
-//{
-//    public override async Task OnConnectedAsync()
-//    {
-//        //var user = Context.User;
-
-//        //if (user?.Identity?.IsAuthenticated == true)
-//        //{
-//        //    var isAgent = user.IsInRole("Agent");
-
-//        //    if (isAgent)
-//        //    {
-//        //        await Groups.AddToGroupAsync(Context.ConnectionId, "Agents");
-
-//        //        var agentId = user.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-//        //        var agentName = user.FindFirst(ClaimTypes.Name)?.Value;
-
-//        //        Console.WriteLine($"Agent connected: {agentName} (ID: {agentId})");
-//        //    }
-//        //}
-
-//        //await base.OnConnectedAsync();
-
-
-//    }
-
-//    public override async Task OnDisconnectedAsync(Exception exception)
-//    {
-//        await Groups.RemoveFromGroupAsync(Context.ConnectionId, "Agents");
-//        await base.OnDisconnectedAsync(exception);
-//    }
-
-//    public async Task NotifyAgentsNewOrder(Order order)
-//    {
-//        await Clients.Group("Agents").SendAsync("ReceiveNewOrder",order);
-//    }
-//}

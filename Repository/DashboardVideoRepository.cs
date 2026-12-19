@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using WallsShop.Context;
 using WallsShop.DTO.Dashboard;
 using WallsShop.Entity;
+using WallsShop.Helpers;
 
 namespace WallsShop.Repository.Dashboard;
 
@@ -44,6 +45,9 @@ public class DashboardVideoRepository
 
     public async Task<DashboardVideoDto?> GetVideoById(int id)
     {
+        if (id <= 0)
+            return null;
+
         return await _ctx.Videos
             .AsNoTracking()
             .Where(v => v.Id == id)
@@ -71,10 +75,10 @@ public class DashboardVideoRepository
         if (!hasCoverFile && !hasCoverLink)
             return (false, "يجب توفير صورة غلاف أو رابط صورة غلاف", null);
 
-        if (hasVideoFile && !IsAllowedExtension(dto.VideoFile!, AllowedVideoExtensions))
+        if (hasVideoFile && !LocalMediaHelper.IsAllowedExtension(dto.VideoFile, AllowedVideoExtensions))
             return (false, "صيغة الفيديو غير مدعومة. الصيغ المسموحة: .mp4, .webm, .mov", null);
 
-        if (hasCoverFile && !IsAllowedExtension(dto.CoverImageFile!, AllowedCoverExtensions))
+        if (hasCoverFile && !LocalMediaHelper.IsAllowedExtension(dto.CoverImageFile, AllowedCoverExtensions))
             return (false, "صيغة صورة الغلاف غير مدعومة. الصيغ المسموحة: .jpg, .jpeg, .png, .webp", null);
 
         string? savedVideoUrl = null;
@@ -83,11 +87,11 @@ public class DashboardVideoRepository
         try
         {
             savedVideoUrl = hasVideoFile
-                ? await SaveMediaFileAsync(dto.VideoFile!, "videos")
+                ? await LocalMediaHelper.SaveMediaFileAsync(dto.VideoFile!, "videos", _env, _config)
                 : dto.VideoUrlLink!.Trim();
 
             savedCoverUrl = hasCoverFile
-                ? await SaveMediaFileAsync(dto.CoverImageFile!, Path.Combine("images", "videos"))
+                ? await LocalMediaHelper.SaveMediaFileAsync(dto.CoverImageFile!, Path.Combine("images", "videos"), _env, _config)
                 : dto.CoverImageUrlLink!.Trim();
 
             var video = new Video
@@ -106,8 +110,8 @@ public class DashboardVideoRepository
         }
         catch (Exception ex)
         {
-            if (hasVideoFile && savedVideoUrl != null) DeleteLocalFile(savedVideoUrl);
-            if (hasCoverFile && savedCoverUrl != null) DeleteLocalFile(savedCoverUrl);
+            if (hasVideoFile && savedVideoUrl != null) LocalMediaHelper.DeleteLocalFile(savedVideoUrl, _env, _config);
+            if (hasCoverFile && savedCoverUrl != null) LocalMediaHelper.DeleteLocalFile(savedCoverUrl, _env, _config);
             return (false, $"خطأ في إنشاء الفيديو: {ex.Message}", null);
         }
     }
@@ -122,10 +126,10 @@ public class DashboardVideoRepository
         var hasCoverFile = dto.CoverImageFile is { Length: > 0 };
         var hasCoverLink = !string.IsNullOrWhiteSpace(dto.CoverImageUrlLink);
 
-        if (hasVideoFile && !IsAllowedExtension(dto.VideoFile!, AllowedVideoExtensions))
+        if (hasVideoFile && !LocalMediaHelper.IsAllowedExtension(dto.VideoFile, AllowedVideoExtensions))
             return (false, "صيغة الفيديو غير مدعومة. الصيغ المسموحة: .mp4, .webm, .mov", 0);
 
-        if (hasCoverFile && !IsAllowedExtension(dto.CoverImageFile!, AllowedCoverExtensions))
+        if (hasCoverFile && !LocalMediaHelper.IsAllowedExtension(dto.CoverImageFile, AllowedCoverExtensions))
             return (false, "صيغة صورة الغلاف غير مدعومة. الصيغ المسموحة: .jpg, .jpeg, .png, .webp", 0);
 
         try
@@ -147,7 +151,7 @@ public class DashboardVideoRepository
 
             if (hasVideoFile)
             {
-                newSavedVideoUrl = await SaveMediaFileAsync(dto.VideoFile!, "videos");
+                newSavedVideoUrl = await LocalMediaHelper.SaveMediaFileAsync(dto.VideoFile!, "videos", _env, _config);
                 video.VideoUrl = newSavedVideoUrl;
             }
             else if (hasVideoLink)
@@ -157,7 +161,7 @@ public class DashboardVideoRepository
 
             if (hasCoverFile)
             {
-                newSavedCoverUrl = await SaveMediaFileAsync(dto.CoverImageFile!, Path.Combine("images", "videos"));
+                newSavedCoverUrl = await LocalMediaHelper.SaveMediaFileAsync(dto.CoverImageFile!, Path.Combine("images", "videos"), _env, _config);
                 video.CoverImageUrl = newSavedCoverUrl;
             }
             else if (hasCoverLink)
@@ -168,15 +172,15 @@ public class DashboardVideoRepository
             _ctx.Videos.Update(video);
             await _ctx.SaveChangesAsync();
 
-            if (replaceVideo) DeleteLocalFile(oldVideoUrl);
-            if (replaceCover) DeleteLocalFile(oldCoverUrl);
+            if (replaceVideo) LocalMediaHelper.DeleteLocalFile(oldVideoUrl, _env, _config);
+            if (replaceCover) LocalMediaHelper.DeleteLocalFile(oldCoverUrl, _env, _config);
 
             return (true, "تم تحديث الفيديو بنجاح", video.Id);
         }
         catch (Exception ex)
         {
-            if (newSavedVideoUrl != null) DeleteLocalFile(newSavedVideoUrl);
-            if (newSavedCoverUrl != null) DeleteLocalFile(newSavedCoverUrl);
+            if (newSavedVideoUrl != null) LocalMediaHelper.DeleteLocalFile(newSavedVideoUrl, _env, _config);
+            if (newSavedCoverUrl != null) LocalMediaHelper.DeleteLocalFile(newSavedCoverUrl, _env, _config);
             return (false, $"خطأ في تحديث الفيديو: {ex.Message}", 0);
         }
     }
@@ -195,8 +199,8 @@ public class DashboardVideoRepository
             _ctx.Videos.Remove(video);
             await _ctx.SaveChangesAsync();
 
-            DeleteLocalFile(videoUrl);
-            DeleteLocalFile(coverUrl);
+            LocalMediaHelper.DeleteLocalFile(videoUrl, _env, _config);
+            LocalMediaHelper.DeleteLocalFile(coverUrl, _env, _config);
 
             return (true, "تم حذف الفيديو بنجاح");
         }
@@ -205,88 +209,4 @@ public class DashboardVideoRepository
             return (false, $"خطأ في حذف الفيديو: {ex.Message}");
         }
     }
-
-    #region Helper Methods
-
-    private static bool IsAllowedExtension(IFormFile file, string[] allowedExtensions)
-    {
-        var ext = Path.GetExtension(file.FileName);
-        return !string.IsNullOrEmpty(ext) &&
-               allowedExtensions.Contains(ext, StringComparer.OrdinalIgnoreCase);
-    }
-
-    private string GetWebRootPath() =>
-        !string.IsNullOrWhiteSpace(_env.WebRootPath)
-            ? _env.WebRootPath
-            : Path.Combine(_env.ContentRootPath, "wwwroot");
-
-    private async Task<string> SaveMediaFileAsync(IFormFile file, string relativeFolder)
-    {
-        var fileName = $"{Guid.NewGuid()}{Path.GetExtension(file.FileName).ToLowerInvariant()}";
-        var webRoot = GetWebRootPath();
-        var uploadPath = Path.Combine(webRoot, relativeFolder);
-
-        if (!Directory.Exists(uploadPath))
-            Directory.CreateDirectory(uploadPath);
-
-        var filePath = Path.Combine(uploadPath, fileName);
-        await using (var stream = new FileStream(filePath, FileMode.Create))
-        {
-            await file.CopyToAsync(stream);
-        }
-
-        var baseUrl = (_config["ImageSettings:BaseUrl"] ?? string.Empty).TrimEnd('/');
-        var urlFolder = relativeFolder.Replace(Path.DirectorySeparatorChar, '/').Trim('/');
-        return $"{baseUrl}/{urlFolder}/{fileName}";
-    }
-
-    private void DeleteLocalFile(string? mediaUrl)
-    {
-        if (string.IsNullOrWhiteSpace(mediaUrl))
-            return;
-
-        try
-        {
-            string relativePath;
-            if (Uri.TryCreate(mediaUrl, UriKind.Absolute, out var uri))
-            {
-                var configuredBaseUrl = _config["ImageSettings:BaseUrl"];
-                if (!string.IsNullOrWhiteSpace(configuredBaseUrl) &&
-                    Uri.TryCreate(configuredBaseUrl, UriKind.Absolute, out var baseUri) &&
-                    !string.Equals(uri.Host, baseUri.Host, StringComparison.OrdinalIgnoreCase))
-                {
-                    return;
-                }
-
-                relativePath = uri.AbsolutePath.TrimStart('/');
-            }
-            else
-            {
-                relativePath = mediaUrl.TrimStart('/');
-            }
-
-            if (string.IsNullOrWhiteSpace(relativePath))
-                return;
-
-            var webRoot = Path.GetFullPath(GetWebRootPath());
-            var webRootWithSeparator = webRoot.EndsWith(Path.DirectorySeparatorChar)
-                ? webRoot
-                : webRoot + Path.DirectorySeparatorChar;
-
-            var candidatePath = Path.GetFullPath(
-                Path.Combine(webRoot, relativePath.Replace('/', Path.DirectorySeparatorChar)));
-
-            if (!candidatePath.StartsWith(webRootWithSeparator, StringComparison.OrdinalIgnoreCase))
-                return;
-
-            if (File.Exists(candidatePath))
-                File.Delete(candidatePath);
-        }
-        catch
-        {
-            // Ignore cleanup errors for external or inaccessible URLs
-        }
-    }
-
-    #endregion
 }

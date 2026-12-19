@@ -26,6 +26,9 @@ public class VideoRepository(WallShopContext ctx)
 
     public async Task<VideoResponseDto?> GetVideoById(int id)
     {
+        if (id <= 0)
+            return null;
+
         return await ctx.Videos
             .AsNoTracking()
             .Where(v => v.Id == id && v.IsActive)

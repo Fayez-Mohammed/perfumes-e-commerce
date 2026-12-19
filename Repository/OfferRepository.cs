@@ -12,8 +12,8 @@ public class OfferRepository(WallShopContext ctx)
 
         var query = ctx.Offers
             .AsNoTracking()
-            .Include(o => o.CategoryImage)
-            .Where(o => o.IsActive && o.EndDate >= today);
+            .Where(o => o.IsActive && o.EndDate >= today)
+            .OrderByDescending(o => o.Id);
 
         if (string.Equals(languageCode, "en", StringComparison.OrdinalIgnoreCase))
         {

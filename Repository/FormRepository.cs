@@ -1,6 +1,5 @@
-﻿using Microsoft.AspNetCore.Identity;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
+﻿using Microsoft.EntityFrameworkCore;
+using System.Net;
 using WallsShop.Context;
 using WallsShop.DTO;
 using WallsShop.Entity;
@@ -8,68 +7,82 @@ using WallsShop.Services;
 
 namespace WallsShop.Repository;
 
-// استخدام C# 12 Primary Constructor للـ DI
-public class FormRepository(WallShopContext ctx, IServiceScopeFactory scopeFactory)
+public class FormRepository(
+    WallShopContext ctx,
+    IServiceScopeFactory scopeFactory,
+    ILogger<FormRepository> logger)
 {
     public async Task<bool> CreateForm(FormDto form)
     {
+        if (form == null || string.IsNullOrWhiteSpace(form.Message))
+            return false;
+
         var formData = new Form
         {
-            UserAddress = string.IsNullOrWhiteSpace(form.Address) ? "غير محدد" : form.Address,
-            PhoneNumber = form.PhoneNumber,
-            Message = form.Message,
-            Date = DateOnly.FromDateTime(DateTime.Now)
+            UserAddress = string.IsNullOrWhiteSpace(form.Address) ? "غير محدد" : form.Address.Trim(),
+            PhoneNumber = form.PhoneNumber?.Trim(),
+            Message = form.Message.Trim(),
+            Date = DateOnly.FromDateTime(DateTime.UtcNow)
         };
 
         try
         {
-            // استخدام ctx مباشرة
             ctx.Forms.Add(formData);
             await ctx.SaveChangesAsync();
 
-            // إطلاق مهمة الإيميل في الخلفية
             NotifyAdminsInBackground(form);
 
             return true;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            logger.LogError(ex, "Failed to save contact form submission.");
             return false;
         }
     }
 
     private void NotifyAdminsInBackground(FormDto form)
     {
+        var name = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(form.Name) ? "غير محدد" : form.Name.Trim());
+        var phone = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(form.PhoneNumber) ? "غير محدد" : form.PhoneNumber.Trim());
+        var address = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(form.Address) ? "غير محدد" : form.Address.Trim());
+        var emailAddress = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(form.Email) ? "غير محدد" : form.Email.Trim());
+        var encodedMessage = WebUtility.HtmlEncode((form.Message ?? string.Empty).Trim())
+            .Replace("\r\n", "<br/>")
+            .Replace("\n", "<br/>");
+        var submittedAt = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm 'UTC'");
+
         _ = Task.Run(async () =>
         {
-            // استخدام scopeFactory مباشرة
-            using var scope = scopeFactory.CreateScope();
-
-            var scopedContext = scope.ServiceProvider.GetRequiredService<WallShopContext>();
-            var scopedEmailService = scope.ServiceProvider.GetRequiredService<IEmailService>();
-
             try
             {
-                // 1. جلب إيميلات المديرين
+                using var scope = scopeFactory.CreateScope();
+                var scopedContext = scope.ServiceProvider.GetRequiredService<WallShopContext>();
+                var scopedEmailService = scope.ServiceProvider.GetRequiredService<IEmailService>();
+
                 var adminRoleId = await scopedContext.Roles
+                    .AsNoTracking()
                     .Where(r => r.NormalizedName == "ADMIN")
                     .Select(r => r.Id)
                     .FirstOrDefaultAsync();
 
-                if (adminRoleId == null) return;
+                if (adminRoleId == null)
+                    return;
 
                 var adminEmails = await scopedContext.UserRoles
+                    .AsNoTracking()
                     .Where(ur => ur.RoleId == adminRoleId)
-                    .Join(scopedContext.Users, ur => ur.UserId, u => u.Id, (ur, u) => u.Email)
+                    .Join(scopedContext.Users.AsNoTracking(), ur => ur.UserId, u => u.Id, (ur, u) => u.Email)
                     .Where(email => !string.IsNullOrEmpty(email))
+                    .Distinct()
                     .ToListAsync();
 
-                if (!adminEmails.Any()) return;
+                if (adminEmails.Count == 0)
+                    return;
 
-                // 2. تصميم رسالة الـ HTML
-                string subject = "🔔 رسالة تواصل جديدة - Mariam Perfumes";
+                const string subject = "🔔 رسالة تواصل جديدة - Mariam Perfumes";
 
-                string commonStyle = @"
+                const string commonStyle = @"
                     body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f6f6f6; margin: 0; padding: 0; }
                     .container { max-width: 600px; margin: 20px auto; background-color: #ffffff; border-radius: 10px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); overflow: hidden; }
                     .header { background-color: #34495e; padding: 20px; text-align: center; }
@@ -101,16 +114,16 @@ public class FormRepository(WallShopContext ctx, IServiceScopeFactory scopeFacto
                             <div class='title'>يوجد استفسار جديد من عميل</div>
                             
                             <div class='info-box'>
-                                <p class='info-text'>👤 <strong>الاسم:</strong> {form.Name}</p>
-                                <p class='info-text'>📞 <strong>رقم الهاتف:</strong> {form.PhoneNumber}</p>
-                                <p class='info-text'>📍 <strong>العنوان:</strong> {form.Address ?? "غير محدد"}</p>
-                                <p class='info-text'>📧 <strong>البريد الإلكتروني:</strong> {form.Email ?? "غير محدد"}</p>
-                                <p class='info-text'>📅 <strong>التاريخ:</strong> {DateTime.Now.ToString("yyyy-MM-dd HH:mm")}</p>
+                                <p class='info-text'>👤 <strong>الاسم:</strong> {name}</p>
+                                <p class='info-text'>📞 <strong>رقم الهاتف:</strong> {phone}</p>
+                                <p class='info-text'>📍 <strong>العنوان:</strong> {address}</p>
+                                <p class='info-text'>📧 <strong>البريد الإلكتروني:</strong> {emailAddress}</p>
+                                <p class='info-text'>📅 <strong>التاريخ:</strong> {submittedAt}</p>
                             </div>
 
                             <strong>نص الرسالة:</strong>
                             <div class='msg-box'>
-                                {form.Message.Replace("\n", "<br/>")}
+                                {encodedMessage}
                             </div>
                         </div>
                         <div class='footer'>
@@ -120,62 +133,22 @@ public class FormRepository(WallShopContext ctx, IServiceScopeFactory scopeFacto
                 </body>
                 </html>";
 
-                // 3. إرسال الإيميلات
                 foreach (var email in adminEmails)
                 {
                     try
                     {
                         await scopedEmailService.SendEmailAsync(email!, subject, htmlMessage);
                     }
-                    catch
+                    catch (Exception ex)
                     {
-                        // Ignored
+                        logger.LogWarning(ex, "Failed to send contact form notification email to admin {AdminEmail}.", email);
                     }
                 }
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"Error sending admin notification: {ex.Message}");
+                logger.LogError(ex, "Error occurred while sending admin notification emails for contact form.");
             }
         });
     }
 }
-
-
-
-
-
-
-
-
-
-//using WallsShop.Context;
-//using WallsShop.DTO;
-//using WallsShop.Entity;
-
-//namespace WallsShop.Repository;
-
-//public class FormRepository(WallShopContext ctx)
-//{ 
-//    public async Task<bool> CreateForm(FormDto form)
-//    {
-//        var formData = new Form
-//        {
-//            UserAddress =  string.IsNullOrWhiteSpace(form.Address) ? "No Address" : form.Address,
-//            PhoneNumber = form.PhoneNumber,
-//            Message =form.Message,
-//            Date =  new DateOnly(DateTime.Now.Year, DateTime.Now.Month, DateTime.Now.Day)
-//        };
-
-//        try
-//        {
-//            ctx.Forms.Add(formData);
-//            await ctx.SaveChangesAsync();
-//            return true;
-//        }
-//        catch (Exception e)
-//        {
-//            return false;
-//        } 
-//    }
-//}
